@@ -1,6 +1,6 @@
 import { exportLookup } from "./controller-exports.js";
-import { isOtherDevice, ownDeviceId, sharesAddress } from "./device-match.js";
-import { haveDifferentMacs } from "./mac.js";
+import { isOnlyExported, isOtherDevice, sharesAddress, unusedDeviceId } from "./device-match.js";
+import { haveDifferentMacs, normalizeMac } from "./mac.js";
 import { observationChecks, currentResponses } from "./observation.js";
 
 const BASE_SOURCE_IDS = new Set([
@@ -37,8 +37,8 @@ export function composeCurrentSnapshot(snapshots = []) {
   const respondingSnapshots = history.filter((snapshot) => responseSnapshotIds.has(snapshot.id));
   const nodeSource = findLatest(history, (snapshot) => snapshot.kubernetes && snapshot.kubernetes.available !== false && snapshot.kubernetes.nodeStatus !== "unavailable");
   const serviceSource = findLatest(history, (snapshot) => snapshot.kubernetes && snapshot.kubernetes.available !== false && snapshot.kubernetes.serviceStatus !== "unavailable");
-  const selectedIds = new Set([base, facts, icmp, deep, tcp, udp, nodeSource, serviceSource, ...respondingSnapshots].filter(Boolean).map((snapshot) => snapshot.id));
-  const selected = uniqueSnapshots(history.filter((snapshot) => selectedIds.has(snapshot.id)));
+  const selectedSnapshots = new Set([base, facts, icmp, deep, tcp, udp, nodeSource, serviceSource, ...respondingSnapshots]);
+  const selected = [...new Set(history)].filter((snapshot) => selectedSnapshots.has(snapshot));
 
   // Newer scans come first, so that they decide which device an address belongs to.
   const newestFirst = [icmp, deep, ...respondingSnapshots].filter(Boolean).sort((left, right) => history.indexOf(right) - history.indexOf(left));
@@ -54,7 +54,8 @@ export function composeCurrentSnapshot(snapshots = []) {
   const sources = composeSources({ base, facts, icmp, deep, tcp, udp });
   const evidence = uniqueById(selected.flatMap((snapshot) => snapshot.evidence ?? []));
   const explicitLinks = composeLinks({ history, facts, deep, devices, currentIds });
-  const warnings = [...new Set(selected.flatMap((snapshot) => snapshot.warnings ?? []))];
+  const warnings = [...new Set(selected.flatMap((snapshot) => (snapshot.warnings ?? [])
+    .filter((warning) => withExports.has(snapshot) || !String(warning).startsWith("Controller export "))))];
 
   return {
     ...base,
@@ -154,19 +155,24 @@ function composeLinks({ history, facts, deep, devices, currentIds }) {
   if (!facts) return [];
   const idIn = (snapshot, id) => currentIds.get(snapshot).has(id) ? currentIds.get(snapshot).get(id) : id;
   const linksOf = (snapshot) => (snapshot.explicitLinks ?? []).map((link) => ({ ...link, source: idIn(snapshot, link.source), target: idIn(snapshot, link.target) }));
-  // Only local ids mean the same device in every scan. The newest scan that found the device decides.
+  // Only ids of devices that something else than an export showed mean the same device in every scan. The newest scan that found the device decides.
   const wanted = new Set((facts.unresolvedLinks ?? []).flatMap((link) => [link.source, link.target]));
   const found = new Map();
+  const current = new Map();
   for (const snapshot of wanted.size ? history : []) {
     for (const device of snapshot.devices ?? []) {
-      if (wanted.has(device.id) && device.source !== "controller-export") found.set(device.id, { snapshot, device });
+      if (!wanted.has(device.id) || isOnlyExported(device)) continue;
+      found.set(device.id, device);
+      if (currentIds.has(snapshot)) current.set(device.id, { snapshot, device });
     }
   }
   const earlierId = (id) => {
     if (!found.has(id)) return null;
-    const { snapshot, device } = found.get(id);
-    if (currentIds.has(snapshot)) return currentIds.get(snapshot).get(id);
-    return device.mac ? devices.find((item) => item.mac === device.mac)?.id ?? null : null;
+    const newest = found.get(id);
+    // The current state contains only some of the scans, so the device can be missing in it.
+    const { snapshot, device } = current.get(id) ?? {};
+    if (snapshot && !haveDifferentMacs(device, newest)) return currentIds.get(snapshot).get(id);
+    return newest.mac ? devices.find((item) => item.mac === newest.mac)?.id ?? null : null;
   };
   const factsId = (id) => currentIds.get(facts).has(id) ? currentIds.get(facts).get(id) : earlierId(id);
   const links = [...linksOf(facts), ...(facts.unresolvedLinks ?? []).map((link) => ({ ...link, source: factsId(link.source), target: factsId(link.target) }))];
@@ -193,7 +199,7 @@ function composeLinks({ history, facts, deep, devices, currentIds }) {
 function mergeDevices(snapshots, withExports) {
   const devices = [];
   const currentIds = new Map();
-  // The MAC address and export file of each device, also if it got them from another scan.
+  // The MAC address and export file of each device, also if it got them from another scan. `ownMac` is only its own one.
   const origins = new Map();
   for (const [index, snapshot] of snapshots.entries()) {
     const exportOf = exportLookup(snapshot.evidence);
@@ -201,7 +207,8 @@ function mergeDevices(snapshots, withExports) {
     currentIds.set(snapshot, ids);
     const newer = [...devices];
     for (const candidate of stampedDevices(snapshot)) {
-      const origin = { mac: candidate.mac, file: candidate.source === "controller-export" ? exportOf(candidate)?.source : undefined };
+      const mac = normalizeMac(candidate.mac);
+      const origin = { ownMac: mac, mac, file: candidate.source === "controller-export" ? exportOf(candidate)?.source : undefined };
       const { device, certain } = index === 0 ? addDevice(devices, candidate, origins, origin) : mergeDevice(devices, newer, candidate, origins, origin, withExports.has(snapshot));
       const id = certain ? device.id : null;
       // Releases up to v0.2.1 could store different devices with the same id.
@@ -232,20 +239,19 @@ function mergeDevice(devices, newer, candidate, origins, origin, addsExported) {
   // Local configuration belongs exclusively to the latest snapshot.
   const self = devices.find((device) => device.id === "device:self");
   if (candidate.id === "device:self") return { device: self, certain: Boolean(self) };
-  const identified = devices.find(isSameId) ?? (origin.mac ? devices.find((device) => device.mac === origin.mac) : null);
+  const sameMac = origin.mac ? devices.filter((device) => origins.get(device).ownMac === origin.mac) : [];
+  const identified = sameMac.find((device) => device.id === candidate.id) ?? sameMac[0] ?? devices.find(isSameId);
   const current = identified
     ?? (origin.mac ? devices.find((device) => origins.get(device).mac === origin.mac) : null)
     ?? newer.find((device) => sharesAddress(device, candidate) && isPossible(device));
   const certain = Boolean(identified);
   if (current && current === self) return { device: self, certain };
   if (!current) {
-    if (!addsExported && candidate.source === "controller-export" && !candidate.sourceKinds?.length) return { certain: false };
-    const isUsed = (id) => devices.some((device) => device.id === id);
-    let id = isUsed(candidate.id) ? ownDeviceId(candidate) : candidate.id;
-    for (let number = 2; isUsed(id); number += 1) id = `${ownDeviceId(candidate)}:${number}`;
-    return addDevice(devices, { ...candidate, id }, origins, origin);
+    if (!addsExported && isOnlyExported(candidate)) return { certain: false };
+    const isUsed = devices.some((device) => device.id === candidate.id);
+    return addDevice(devices, isUsed ? { ...candidate, id: unusedDeviceId(candidate, devices) } : candidate, origins, origin);
   }
-  origins.set(current, { mac: origins.get(current).mac ?? origin.mac, file: origins.get(current).file ?? origin.file });
+  origins.set(current, { ...origins.get(current), mac: origins.get(current).mac ?? origin.mac, file: origins.get(current).file ?? origin.file });
   // An address that a newer scan found at another device has moved there.
   const kept = (candidate.addresses ?? []).filter((address) => !newer.some((device) => device.addresses.includes(address)));
   current.addresses = unique([...current.addresses, ...kept]);
@@ -278,10 +284,6 @@ function confidenceRank(value) {
 
 function findLatest(snapshots, predicate) {
   return [...snapshots].reverse().find(predicate) ?? null;
-}
-
-function uniqueSnapshots(snapshots) {
-  return [...new Map(snapshots.filter(Boolean).map((snapshot) => [snapshot.id, snapshot])).values()];
 }
 
 function uniqueById(items) {

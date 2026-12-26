@@ -1,15 +1,17 @@
 const CANONICAL_MAC = /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/;
 const HYPHENATED_MAC = /^(?:[0-9a-f]{2}-){5}[0-9a-f]{2}$/;
+// Tools write these if they do not know the address, so they do not identify a device.
+const UNKNOWN_MACS = new Set(["000000000000", "ffffffffffff"]);
 const COMPACT_MAC = /^[0-9a-f]{12}$/;
 
 /**
- * Normalizes the input formats supported by the collectors. Invalid input
- * returns null.
+ * Normalizes the input formats supported by the collectors. Invalid input and
+ * addresses that mean "unknown" return null.
  */
 export function normalizeMac(value) {
   if (typeof value !== "string") return null;
   const compact = value.toLowerCase().replace(/[^0-9a-f]/g, "");
-  return compactMac(compact);
+  return UNKNOWN_MACS.has(compact) ? null : compactMac(compact);
 }
 
 /**

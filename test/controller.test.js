@@ -138,6 +138,11 @@ test("[EXT-06] controller links without an id keep the same id when the export i
     { ...link, relation: "wireless" }, { ...link, layer: "l3" }, { ...link, target: "device:ap-2" }, { ...link, label: "port 8, 1 Gbps", confidence: "strong" }, { ...link, label: "port 9" },
   ]);
   assert.deepEqual(second, [first[5], first[4], first[2], first[0], first[1]]);
+  // Two controllers can use the same ids for different devices.
+  const otherPath = path.join(directory, "other.json");
+  await writeFile(otherPath, JSON.stringify({ links: [link] }));
+  const both = await collectControllerSnapshots([exportPath, otherPath], "2026-08-31T00:00:00.000Z");
+  assert.equal(new Set(both.links.map((item) => item.id)).size, both.links.length);
 });
 
 test("[EXT-06, EXT-07] a controller export that cannot be read keeps the content of its last successful read", async (t) => {

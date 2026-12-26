@@ -32,3 +32,17 @@ export function ownDeviceId(device) {
   const mac = normalizeMac(device.mac);
   return mac || !device.addresses?.length ? `device:mac:${mac}` : `device:ip:${device.addresses[0]}`;
 }
+
+/** Returns such an id that none of the devices has. */
+export function unusedDeviceId(device, devices) {
+  const used = new Set(devices.map((item) => item.id));
+  const id = ownDeviceId(device);
+  let unused = id;
+  for (let number = 2; used.has(unused); number += 1) unused = `${id}-${number}`;
+  return unused;
+}
+
+/** Returns whether nothing but a controller export showed that a device exists. */
+export function isOnlyExported(device) {
+  return device.source === "controller-export" && (device.sourceKinds ?? []).every((kind) => kind === "controller-export");
+}

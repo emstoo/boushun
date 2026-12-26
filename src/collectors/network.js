@@ -1,7 +1,7 @@
 import path from "node:path";
 import { assertSafeScanCIDR, parseCIDR } from "../domain/ipv4.js";
 import { exportLookup, linkIdInFile } from "../domain/controller-exports.js";
-import { deviceByAddress, isOtherDevice, ownDeviceId, sharesAddress } from "../domain/device-match.js";
+import { deviceByAddress, isOtherDevice, ownDeviceId, sharesAddress, unusedDeviceId } from "../domain/device-match.js";
 import { haveDifferentMacs, normalizeMac } from "../domain/mac.js";
 import { collectLinux } from "./linux.js";
 import { collectKubernetes } from "./kubernetes.js";
@@ -150,7 +150,7 @@ function applyController(snapshot, controller) {
   const fileOf = (item) => exportOf(item)?.source;
   const generatedIds = controller.devices.map(ownDeviceId);
   const exported = [];
-  controller.devices.forEach((input, index) => {
+  controller.devices.forEach((input) => {
     const sameMac = byMac.get(normalizeMac(input.mac));
     const existing = sameMac ?? firstByAddress(localDevices, input, controller.devices);
     // The first local device with one of the addresses can be another one.
@@ -161,6 +161,7 @@ function applyController(snapshot, controller) {
       existing.role = input.role || existing.role;
       existing.manufacturer = input.manufacturer || existing.manufacturer;
       existing.model = input.model || existing.model;
+      if (existing.source === "controller-export") existing.addresses = [...new Set([...existing.addresses, ...(input.addresses ?? [])])];
       if (identified && !existing.mac && normalizeMac(input.mac)) {
         existing.mac = normalizeMac(input.mac);
         byMac.set(existing.mac, existing);
@@ -168,13 +169,12 @@ function applyController(snapshot, controller) {
       existing.evidenceIds = [...new Set([...existing.evidenceIds, ...(input.evidenceIds ?? [])])];
       existing.sourceKinds = [...new Set([...(existing.sourceKinds ?? []), "controller-export"] )];
     } else if (input.mac || input.addresses?.length) {
-      const later = controller.devices.slice(index + 1);
       const shared = localDevices.some((other) => other.id === input.id)
         || controller.devices.some((other, position) => generatedIds[position] === input.id && isOtherDevice(other, input, true))
-        || later.some((other) => other.id === input.id && isOtherDevice(input, other, fileOf(input) !== fileOf(other)));
+        || controller.devices.some((other) => other.id === input.id && isOtherDevice(input, other, fileOf(input) !== fileOf(other)));
       device = {
-        // The last device with an id keeps it, whichever devices local collection found.
-        id: shared ? ownDeviceId(input) : input.id ?? ownDeviceId(input),
+        // If several devices have one id, none keeps it. Otherwise names and merges saved for one could apply to another.
+        id: shared ? unusedDeviceId(input, snapshot.devices) : input.id ?? ownDeviceId(input),
         name: input.name ?? null,
         role: input.role ?? "host",
         addresses: input.addresses ?? [],
@@ -186,8 +186,9 @@ function applyController(snapshot, controller) {
         source: "controller-export",
       };
       snapshot.devices.push(device);
+      if (device.mac) byMac.set(device.mac, device);
     }
-    const id = input.id ?? (existing ? null : device?.id ?? null);
+    const id = input.id ?? (identified ? device?.id : null) ?? null;
     if (id === null) return;
     // Without an address, only the id itself can name a local device.
     device ??= localDevices.find((item) => item.id === id);
@@ -262,9 +263,14 @@ function applySnmp(snapshot, observations) {
     source.model ||= observation.description;
     source.sourceKinds = [...new Set([...(source.sourceKinds ?? []), "snmpv3"] )];
     source.evidenceIds = [...new Set([...source.evidenceIds, ...observation.evidenceIds])];
+    // The switch confirms that a device exists that only an export contained so far.
+    const confirm = (device) => {
+      if (isExported(device)) device.sourceKinds = [...new Set([...(device.sourceKinds ?? []), "snmpv3"])];
+    };
     for (const neighbor of observation.lldp ?? []) {
       const target = devicesByMac.get(normalizeMac(neighbor.chassisId));
       if (!target || target.id === source.id) continue;
+      confirm(target);
       snapshot.explicitLinks.push({
         id: `link:lldp:${safeId(source.id)}:${safeId(target.id)}:${safeId(neighbor.portId)}`,
         source: source.id,
@@ -279,6 +285,7 @@ function applySnmp(snapshot, observations) {
     for (const entry of observation.fdb ?? []) {
       const target = devicesByMac.get(entry.mac);
       if (!target || target.id === source.id) continue;
+      confirm(target);
       snapshot.explicitLinks.push({
         id: `link:fdb:${safeId(source.id)}:${safeId(target.id)}:${entry.interfaceIndex ?? entry.bridgePort}`,
         source: source.id,
