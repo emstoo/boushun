@@ -489,7 +489,7 @@ function openDetail(item, kind) {
   state.selected = { id: item.id, kind, nodeKind: item.kind ?? null, addresses: [...(item.addresses ?? [])] };
   renderGraph();
   dom["detail-drawer"].classList.remove("hidden");
-  dom["drawer-kind"].textContent = kind === "node" ? item.role || item.kind : `${item.layer.toUpperCase()} ${item.relation}`;
+  dom["drawer-kind"].textContent = kind === "node" ? item.role || item.kind : `${linkLayer(item)} ${item.relation}`;
   dom["drawer-title"].textContent = kind === "node" ? item.label : item.label || "Observed relationship";
   dom["drawer-subtitle"].textContent = kind === "node"
     ? item.subtitle || ""
@@ -527,7 +527,7 @@ function openDetail(item, kind) {
 
   const metadata = kind === "node"
     ? { ID: item.id, Role: item.role, Status: item.status, Address: item.addresses?.join(", "), "Suggested name": device && !device.name ? device.suggestedName : null, ...item.metadata }
-    : { Layer: item.layer.toUpperCase(), Relation: item.relation, From: labelForNode(item.source), To: labelForNode(item.target) };
+    : { Layer: linkLayer(item), Relation: item.relation, From: labelForNode(item.source), To: labelForNode(item.target) };
   dom["drawer-metadata"].replaceChildren(
     ...Object.entries(metadata)
       .filter(([, value]) => value !== null && value !== undefined && value !== "")
@@ -541,7 +541,7 @@ function openDetail(item, kind) {
         return row;
       }),
   );
-  if (kind === "node" && state.payload.presence?.[item.id]) {
+  if (kind === "node" && Object.hasOwn(state.payload.presence ?? {}, item.id)) {
     const presence = state.payload.presence[item.id];
     const extra = {
       "First retrieved": formatDate(presence.firstRetrievedAt ?? presence.firstSeenAt),
@@ -2269,6 +2269,11 @@ function statusCell(status) {
   const span = element("span", "status-pill");
   span.textContent = String(status ?? "unknown").toLowerCase();
   return span;
+}
+
+// Links from controller exports may have no layer.
+function linkLayer(link) {
+  return String(link.layer ?? "unknown").toUpperCase();
 }
 
 function labelForNode(id) {

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { controllerFieldValue } from "../domain/record-schema.js";
 
 /** Imports read-only exports from controller-specific bridge scripts.
  * Schema: { devices: [], links: [], services: [] }. This keeps credentials and
@@ -54,6 +55,12 @@ function normalizeRecords(input, fields, label, filePath, warnings) {
       warnings.push(`Controller export ${filePath}: ignored an invalid ${label} record`);
       return [];
     }
-    return [Object.fromEntries(fields.flatMap((field) => Object.hasOwn(record, field) ? [[field, structuredClone(record[field])]] : []))];
+    return [Object.fromEntries(fields.flatMap((field) => {
+      if (!Object.hasOwn(record, field)) return [];
+      const { value, ignored } = controllerFieldValue(label, field, structuredClone(record[field]));
+      const warning = `Controller export ${filePath}: ignored invalid ${label} ${field} values`;
+      if (ignored && !warnings.includes(warning)) warnings.push(warning);
+      return value === undefined ? [] : [[field, value]];
+    }))];
   });
 }

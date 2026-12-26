@@ -9,11 +9,17 @@ export function computeTopologyLayout(nodes, links, view, savedPositions = {}, o
     : view === "services"
       ? servicesLayout(nodes, links, width, height)
       : logicalLayout(nodes, links, width, height);
-  const result = {};
+  const saved = (key) => (Object.hasOwn(savedPositions, key) ? savedPositions[key] : undefined);
+  const result = positionMap();
   for (const node of nodes) {
-    result[node.id] = savedPositions[`${view}:${node.id}`] ?? savedPositions[node.id] ?? automatic[node.id];
+    result[node.id] = saved(`${view}:${node.id}`) ?? saved(node.id) ?? automatic[node.id];
   }
   return result;
+}
+
+// Node ids come from observations, so they can match names that ordinary objects inherit.
+function positionMap() {
+  return Object.create(null);
 }
 
 function physicalLayout(nodes, links, width, height) {
@@ -84,7 +90,7 @@ function placeRanked(nodes, ranks, width, height, maxColumns) {
     if (!groups.has(rank)) groups.set(rank, []);
     groups.get(rank).push(node);
   }
-  const positions = {};
+  const positions = positionMap();
   let y = 42;
   const xGap = width + 32;
   const yGap = height + 48;

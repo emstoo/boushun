@@ -112,7 +112,7 @@ Fixtures include an unchanged STALE neighbor, REACHABLE/PERMANENT/NOARP entries,
 | COL-03 | P1 | All local commands fail | Avoid an unnecessary collector crash and return diagnosable unavailable health/warnings |
 | COL-04 | P1 | Supply valid interface, route, and neighbor JSON | Interface, network, gateway, device, and evidence references remain consistent |
 | COL-05 | P0 | Supply FAILED/INCOMPLETE neighbors and each relevant NUD state | Failed neighbors are omitted; retained cache entries are candidates, never direct response confirmation. Preserve the reported NUD state separately |
-| COL-06 | P1 | Supply dnsmasq, ISC, and JSON/Kea lease formats | Normalize address, MAC, hostname, expiry, and source; isolate malformed documents as empty results |
+| COL-06 | P1 | Supply dnsmasq, ISC, and JSON/Kea lease formats | Normalize address, MAC, hostname, expiry, and source, with names as text; isolate malformed documents as empty results |
 | COL-07 | P1 | DHCP and reverse-DNS names conflict | Preserve the DHCP name and perform bounded reverse lookup only for unresolved addresses |
 | COL-08 | P0 | Run a Standard scan | Send one ICMP attempt to each target except local/network/broadcast addresses and retain both positive and negative evidence |
 | COL-09 | P0 | ICMP times out | Treat it as expected negative evidence, not an application failure or proof that the host is absent |
@@ -132,8 +132,8 @@ Fixtures include an unchanged STALE neighbor, REACHABLE/PERMANENT/NOARP entries,
 | EXT-04 | P1 | Both API calls fail or time out | Mark the source unavailable without exposing credential or authentication material |
 | EXT-05 | P0 | Abort the collector | End bounded API calls and do not persist a snapshot |
 | EXT-06 | P1 | Import controller devices, links, and services | Enrich devices by MAC/address and add new entities/evidence without duplicates |
-| EXT-07 | P1 | A controller file is missing, malformed, or partial | Preserve results from other files, mark the source degraded, and return a safe file-specific warning |
-| EXT-08 | P0 | A controller document contains an out-of-schema secret marker | The marker never reaches a public API or evidence record; treat this as a security acceptance gate |
+| EXT-07 | P1 | A controller file is missing, malformed, or partial | Preserve valid fields and results from other files, mark the source degraded, and return a safe file-specific warning |
+| EXT-08 | P0 | A controller document contains an out-of-schema secret marker, also inside a service port | The marker never reaches a public API or evidence record; treat this as a security acceptance gate |
 | EXT-09 | P1 | Receive duplicate or malformed mDNS/SSDP packets or a socket error | Deduplicate valid replies, ignore malformed packets, and close sockets at timeout or abort |
 | EXT-10 | P0 | SNMP host/user/auth/priv fields are incomplete, or credential-bearing JSON is malformed | Reject invalid configuration before scanning; expose only a fixed safe error, never parser excerpts or file paths |
 | EXT-11 | P1 | SNMP system/IF-MIB/LLDP/FDB reads succeed | Normalize system, interface, LLDP neighbor, bridge port, and FDB data and always close the session |
@@ -255,6 +255,7 @@ Fixtures include an unchanged STALE neighbor, REACHABLE/PERMANENT/NOARP entries,
 | SCH-06 | P1 | A new port appears after a comparable baseline | Create one unread notification tied to the schedule |
 | SCH-07 | P1 | Baseline differs, the port already existed, or fingerprint repeats | Do not create a notification or duplicate it |
 | SCH-08 | P1 | Mark selected/all notifications read and exceed retention | Set readAt only on selected items and retain the latest 200 entries |
+| SCH-09 | P0 | State cannot be read or written when the scheduler wakes | Keep the process running, report the error kind without state content, check again at the next interval, and never record a finished scan as failed |
 
 ### 5.9 Store, database, and backups
 
@@ -264,10 +265,10 @@ Fixtures include an unchanged STALE neighbor, REACHABLE/PERMANENT/NOARP entries,
 | DB-02 | P0 | Initialize existing state | Preserve content and correct state-file permissions to 0600 |
 | DB-03 | P0 | Submit concurrent writes | Serialize them without lost updates, partial JSON, or temporary-file collision |
 | DB-04 | P0 | Save more snapshots than retained | Keep the latest 50 in order |
-| DB-05 | P1 | Read v1 state | Normalize to the v2 read model and safely write version 2 on the next mutation |
-| DB-06 | P0 | Export the database | Include format, schema, exportedAt, and complete state in a re-importable document |
+| DB-05 | P1 | Read v1 state, or state with numeric controller ids | Normalize to the v2 read model and safely write version 2 on the next mutation; a device with a numeric id stays the same device after the next collection |
+| DB-06 | P0 | Export the database | Include format, schema, exportedAt, and complete state in a re-importable document, including snapshots that contain numeric controller names or ids |
 | DB-07 | P0 | Preview import of wrapper/raw-v1/raw-v2 data | Validate and summarize without modifying state or creating a backup |
-| DB-08 | P0 | Import malformed JSON, non-object data, unknown versions, bad types, or excess snapshots | Reject and preserve existing state |
+| DB-08 | P0 | Import malformed JSON, non-object data, unknown versions, bad types in any stored field that a view reads, or excess snapshots | Reject with the location of the invalid value and preserve existing state; an accepted import never breaks an endpoint that reads it or the web app |
 | DB-09 | P0 | Send an import body over 25 MiB | Reject without adopting the body or changing state |
 | DB-10 | P0 | Use incorrect confirmation or import/reset during an active scan | Reject without changing backup or state |
 | DB-11 | P0 | Import or reset successfully | Write a complete 0600 pre-change backup, then replace state atomically |

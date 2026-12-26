@@ -21,7 +21,7 @@ test("[EXT-06, EXT-08, API-11] controller exports retain schema fields without e
       vendorCredential: marker,
     }],
     links: [{ source: "device:switch-1", target: "device:ap-1", relation: "controller-uplink", privateData: marker }],
-    services: [{ id: "service:web", name: "Web", ports: [{ protocol: "TCP", port: 443 }], password: marker }],
+    services: [{ id: "service:web", name: "Web", ports: [{ protocol: "TCP", port: 443, password: marker }], password: marker }],
   }));
 
   const result = await collectControllerSnapshots([exportPath], "2026-08-31T00:00:00.000Z");
@@ -46,4 +46,57 @@ test("[EXT-07] malformed controller fields do not discard valid fields or other 
   assert.equal(result.evidence.length, 1);
   assert.equal(result.warnings.length, 2);
   assert.match(result.warnings[0], /devices must be an array/);
+});
+
+test("[EXT-06, EXT-07] controller fields are stored as text or ignored when no reader can use them", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "boushun-controller-types-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const exportPath = path.join(directory, "types.json");
+  await writeFile(exportPath, JSON.stringify({
+    devices: [
+      { id: 7, name: 123, mac: "02:00:00:00:00:07", addresses: ["192.168.50.7"], model: 9, role: { kind: "host" } },
+      { id: "device:b", name: null, addresses: ["192.168.50.8"], role: ["host"] },
+    ],
+    links: [{ source: 7, target: "device:b", layer: 2 }],
+    services: [{ id: 12, name: 53, ports: 5 }, { id: "service:b", ports: [443, { port: 80, nodePort: "30080", protocol: {} }, { port: 53, protocol: "UDP" }] }],
+  }));
+
+  const result = await collectControllerSnapshots([exportPath], "2026-08-31T00:00:00.000Z");
+  const [first, second] = result.devices.map(({ evidenceIds, ...device }) => device);
+  assert.deepEqual(first, { id: "7", name: "123", mac: "02:00:00:00:00:07", addresses: ["192.168.50.7"], model: 9 });
+  assert.deepEqual(second, { id: "device:b", name: null, addresses: ["192.168.50.8"] });
+  assert.equal(result.links[0].source, "7");
+  assert.equal(result.links[0].layer, "2");
+  assert.equal(result.services[0].id, "12");
+  assert.equal(result.services[0].name, "53");
+  assert.equal(Object.hasOwn(result.services[0], "ports"), false);
+  assert.deepEqual(result.services[1].ports, [{ protocol: "UDP", port: 53 }]);
+  assert.deepEqual(result.warnings, [
+    `Controller export ${exportPath}: ignored invalid devices role values`,
+    `Controller export ${exportPath}: ignored invalid services ports values`,
+  ]);
+});
+
+test("[EXT-06, EXT-07] a controller value of false is not a name, and one unusable list item does not discard the list", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "boushun-controller-lists-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const exportPath = path.join(directory, "lists.json");
+  await writeFile(exportPath, JSON.stringify({
+    devices: [{ id: "device:a", name: false, addresses: ["192.168.50.7", {}, null] }, { id: false, name: true, mac: false, addresses: "192.168.50.8" }, { id: "device:b", addresses: [null] }],
+    links: [{ source: false, target: "device:a", layer: false }],
+    services: [{ id: "service:a", name: "cam\ud83d", addresses: ["192.168.50.7", null], clusterAddresses: [{}, false] }],
+  }));
+
+  const result = await collectControllerSnapshots([exportPath], "2026-08-31T00:00:00.000Z");
+  const [device, unnamed] = result.devices;
+  // An id is a reference, so the device and its links must keep the same one.
+  assert.deepEqual([unnamed.id, unnamed.name, unnamed.addresses, result.links[0].source, result.links[0].layer], ["false", "true", ["192.168.50.8"], "false", "false"]);
+  assert.equal(device.name, null);
+  assert.deepEqual(device.addresses, ["192.168.50.7"]);
+  const [service] = result.services;
+  assert.equal(service.name, "cam\ufffd");
+  assert.deepEqual([service.addresses, service.clusterAddresses], [["192.168.50.7"], []]);
+  // Only values that cannot be used cause a warning, not values that mean "unknown".
+  assert.deepEqual(result.warnings, ["devices addresses", "services clusterAddresses"]
+    .map((field) => `Controller export ${exportPath}: ignored invalid ${field} values`));
 });

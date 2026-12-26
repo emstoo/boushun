@@ -60,6 +60,34 @@ test("[TCP-08, UDP-09, JOB-03] cancelling service discovery does not persist TCP
   }
 });
 
+test("[SCH-05, JOB-03] cancelling a timed run records the schedule as cancelled", async (t) => {
+  let scanStarted;
+  const started = new Promise((resolve) => { scanStarted = resolve; });
+  const { baseUrl, scheduler, store } = await startServer(t, {
+    collector: async () => collectDemo(),
+    tcpServiceCollector: ({ signal }) => {
+      scanStarted();
+      return waitForAbort(signal);
+    },
+  });
+  await store.saveServiceSchedule({
+    protocol: "tcp",
+    cidr: "192.168.50.7/32",
+    preset: "custom",
+    customPorts: "443",
+    intervalMinutes: 15,
+    nextRunAt: "2026-01-01T00:00:00.000Z",
+  });
+  const tick = scheduler.tick();
+  await started;
+  const { activeScan } = await (await fetch(`${baseUrl}/api/health`)).json();
+  assert.equal((await fetch(`${baseUrl}/api/scans/${activeScan.id}`, { method: "DELETE" })).status, 202);
+  await tick;
+  const [schedule] = (await store.read()).settings.serviceSchedules;
+  assert.equal(schedule.lastStatus, "cancelled");
+  assert.equal(schedule.lastError, null);
+});
+
 function waitForAbort(signal) {
   return new Promise((resolve, reject) => {
     const abort = () => reject(Object.assign(new Error("cancelled"), { name: "AbortError" }));
@@ -80,7 +108,7 @@ async function waitForTerminal(baseUrl, id) {
 
 async function startServer(t, options) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "boushun-server-cancel-"));
-  const { server } = await createBoushunServer({
+  const { server, scheduler, store } = await createBoushunServer({
     host: "127.0.0.1",
     port: 0,
     dataDirectory: directory,
@@ -95,5 +123,5 @@ async function startServer(t, options) {
     await rm(directory, { recursive: true, force: true });
   });
   const address = server.address();
-  return { baseUrl: `http://127.0.0.1:${address.port}` };
+  return { baseUrl: `http://127.0.0.1:${address.port}`, scheduler, store };
 }
