@@ -1,5 +1,6 @@
 import path from "node:path";
 import { assertSafeScanCIDR, parseCIDR } from "../domain/ipv4.js";
+import { exportEvidenceId } from "../domain/controller-links.js";
 import { deviceByAddress, sharesAddress } from "../domain/device-match.js";
 import { haveDifferentMacs, normalizeMac } from "../domain/mac.js";
 import { collectLinux } from "./linux.js";
@@ -146,11 +147,11 @@ function applyController(snapshot, controller) {
   const localDevices = [...snapshot.devices];
   const byMac = new Map(localDevices.filter((item) => item.mac).map((item) => [item.mac, item]));
   const files = new Set(controller.evidence.map((record) => record.id));
-  const fileOf = (item) => item.evidenceIds?.find((id) => files.has(id));
+  const fileOf = (item) => exportEvidenceId(item, files);
   const exported = [];
   controller.devices.forEach((input, index) => {
     const sameMac = byMac.get(normalizeMac(input.mac));
-    const existing = sameMac ?? firstByAddress(localDevices, input);
+    const existing = sameMac ?? firstByAddress(localDevices, input, controller.devices);
     let device = existing;
     if (existing) {
       existing.name = input.name || existing.name;
@@ -161,7 +162,7 @@ function applyController(snapshot, controller) {
       existing.sourceKinds = [...new Set([...(existing.sourceKinds ?? []), "controller-export"] )];
     } else if (input.mac || input.addresses?.length) {
       const later = controller.devices.slice(index + 1);
-      const shared = localDevices.some((other) => other.id === input.id && haveDifferentMacs(other, input))
+      const shared = localDevices.some((other) => other.id === input.id)
         || later.some((other) => other.id === input.id && isOtherDevice(input, other, fileOf(input) !== fileOf(other)));
       device = {
         // The last device with an id keeps it, whichever devices local collection found.
@@ -178,19 +179,23 @@ function applyController(snapshot, controller) {
       };
       snapshot.devices.push(device);
     }
-    if (!device || (input.id ?? null) === null) return;
+    if ((input.id ?? null) === null) return;
+    // Without an address, only the id itself can name a local device.
+    device ??= localDevices.find((item) => item.id === input.id);
     const identified = !existing || sameMac || existing.id === input.id || deviceByAddress(localDevices, input) === existing;
-    exported.push({ id: input.id, file: fileOf(input), deviceId: identified ? device.id : null });
+    exported.push({ id: input.id, file: fileOf(input), deviceId: device && identified ? device.id : null });
   });
-  snapshot.explicitLinks = [...(snapshot.explicitLinks ?? []), ...controllerLinks(snapshot, controller.links, exported, fileOf)];
+  snapshot.explicitLinks = [...(snapshot.explicitLinks ?? []), ...controllerLinks(controller.links, exported, localDevices, fileOf)];
   snapshot.controller = { services: controller.services };
   snapshot.evidence.push(...controller.evidence);
   snapshot.warnings.push(...controller.warnings);
 }
 
 /** Returns the first local device that has one of the addresses, in the order of the export. */
-function firstByAddress(localDevices, input) {
-  const matches = localDevices.filter((device) => sharesAddress(device, input));
+function firstByAddress(localDevices, input, exportedDevices) {
+  const matches = localDevices.filter((device) => sharesAddress(device, input)
+    // Several exported MAC addresses match only a local device without one. It cannot be all of them.
+    && !exportedDevices.some((other) => haveDifferentMacs(other, input) && sharesAddress(device, other)));
   return matches.find((device) => device.id === input.id)
     ?? input.addresses?.map((address) => matches.findLast((device) => device.addresses.includes(address))).find(Boolean);
 }
@@ -208,18 +213,18 @@ function ownDeviceId(input) {
 }
 
 /**
- * Resolves the endpoints of controller links. An id means a device in the same
- * export first, then a device in another export, then a local device. A link is
- * dropped if this does not lead to exactly one device.
+ * Resolves the endpoints of controller links. An id that the same export
+ * declares means that device. Otherwise it means a device of another export or a
+ * local device. A link is dropped if this does not lead to exactly one device.
  */
-function controllerLinks(snapshot, links, exported, fileOf) {
-  const deviceIds = new Set(snapshot.devices.map((device) => device.id));
+function controllerLinks(links, exported, localDevices, fileOf) {
+  const localIds = new Set(localDevices.map((device) => device.id));
   const resolve = (link, id) => {
     const devices = exported.filter((item) => item.id === id);
     const sameFile = devices.filter((item) => item.file === fileOf(link));
     const ids = new Set((sameFile.length ? sameFile : devices).map((item) => item.deviceId));
-    if (ids.size) return ids.size === 1 ? [...ids][0] : null;
-    return deviceIds.has(id) ? id : null;
+    if (!sameFile.length && localIds.has(id)) ids.add(id);
+    return ids.size === 1 ? [...ids][0] : null;
   };
   return links.flatMap((link) => {
     const [source, target] = [resolve(link, link.source), resolve(link, link.target)];
@@ -231,8 +236,10 @@ function controllerLinks(snapshot, links, exported, fileOf) {
 }
 
 function applySnmp(snapshot, observations) {
-  // Local devices come first and keep an address that an exported device also has.
-  const devicesByAddress = new Map(snapshot.devices.toReversed().flatMap((device) => device.addresses.map((address) => [address, device])));
+  // Local devices keep an address that an exported device also has.
+  const isExported = (device) => device.source === "controller-export";
+  const devices = [...snapshot.devices.filter(isExported), ...snapshot.devices.filter((device) => !isExported(device))];
+  const devicesByAddress = new Map(devices.flatMap((device) => device.addresses.map((address) => [address, device])));
   const devicesByMac = new Map(snapshot.devices.filter((device) => device.mac).map((device) => [device.mac, device]));
   snapshot.explicitLinks ||= [];
   for (const observation of observations) {

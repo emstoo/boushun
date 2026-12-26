@@ -18,36 +18,49 @@ export function withLinkIds(links, filePath) {
   });
 }
 
+/** Returns the id of the evidence for the export file that a device or link was read from. The collector adds it last. */
+export function exportEvidenceId(item, evidenceIds) {
+  return item.evidenceIds?.findLast((id) => evidenceIds.has(id));
+}
+
+/** Returns the evidence of the controller exports whose links a snapshot contains. */
+export function exportRecords(snapshot) {
+  // An import does not check the raw data of evidence.
+  return (snapshot?.evidence ?? []).filter((record) => record.type === "controller-export" && Array.isArray(record.raw?.links));
+}
+
 /**
- * Reads the link ids of the controller exports that a snapshot contains.
- * `fileOf` returns the export file of a link, `currentId` the id that
- * `withLinkIds` gives to a stored link, and `idsByFile` contains all links of
- * each file, including those whose devices the scan did not find.
+ * Reads the controller exports that a snapshot contains. `exports` has the
+ * devices and links of each file, including links whose devices the scan did not
+ * find. `fileOf` returns the file of a link, and `currentId` the id that
+ * `withLinkIds` gives to a stored link.
  */
-export function exportedLinks(snapshot) {
-  const files = new Map();
-  const idsByFile = new Map();
+export function readExports(snapshot) {
+  const files = new Map((snapshot?.evidence ?? []).map((record) => [record.id, record.source]));
+  const exports = new Map();
   const currentIds = new Map();
-  for (const record of snapshot?.evidence ?? []) {
-    if (record.type !== "controller-export") continue;
-    files.set(record.id, record.source);
-    // An import does not check the raw data of evidence.
-    if (!Array.isArray(record.raw?.links)) continue;
-    const ids = withLinkIds(record.raw.links.map((link) => link ?? {}), record.source).map((link) => idText(link.id));
-    idsByFile.set(record.source, new Set(ids));
+  for (const record of exportRecords(snapshot)) {
+    const [devices, rawLinks] = [record.raw.devices, record.raw.links].map((list) => Array.isArray(list) ? list.map((item) => item ?? {}) : []);
+    const links = withLinkIds(rawLinks, record.source);
+    exports.set(record.source, { devices, links: new Map(links.map((link) => [idText(link.id), link])) });
     // Releases up to v0.2.1 derived the id of a link from the digest of the evidence.
     const digest = String(record.id).replace(/^evidence:/, "");
-    record.raw.links.forEach((link, index) => {
-      if (idText(link?.id) === null) currentIds.set(`link:controller:${digest}:${index}`, ids[index]);
+    rawLinks.forEach((link, index) => {
+      if (idText(link.id) === null) currentIds.set(`link:controller:${digest}:${index}`, links[index].id);
     });
   }
   return {
-    idsByFile,
-    fileOf: (link) => files.get(link.evidenceIds?.find((id) => files.has(id))),
+    exports,
+    fileOf: (link) => files.get(exportEvidenceId(link, files)),
     currentId: (link) => currentIds.get(link.id) ?? link.id,
   };
 }
 
-function idText(value) {
+/** Returns whether two versions of an exported link connect the same exported devices. */
+export function sameEndpoints(left, right) {
+  return idText(left?.source) === idText(right?.source) && idText(left?.target) === idText(right?.target);
+}
+
+export function idText(value) {
   return value === null || value === undefined || typeof value === "object" ? null : String(value);
 }

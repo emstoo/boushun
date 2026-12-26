@@ -473,6 +473,7 @@ function applyMerges(merges, { devices, interfaces, assignments, links }) {
     const sourceIds = unique(merge?.sourceIds ?? []).filter((id) => devices.has(id));
     if (!sourceIds.length) continue;
     const targetId = merge.targetId || sourceIds[0];
+    if (devices.has(targetId) && !sourceIds.includes(targetId)) sourceIds.unshift(targetId);
     const members = sourceIds.map((id) => devices.get(id));
     const target = devices.get(targetId) ?? { ...members[0], id: targetId };
     target.name = merge.name || members.find((item) => item.name)?.name || null;

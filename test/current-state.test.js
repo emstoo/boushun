@@ -318,7 +318,14 @@ test("[INV-04, EXT-14] a link from a deep scan is not moved to another device th
   const twice = deep(20, 20);
   twice.devices.push(device("phone", 21, 21));
   assert.equal(target([twice, passive(device("current", 20, 20))]), undefined);
-  assert.equal(target([twice, passive(device("phone", 21, 21))]), "device:phone");
+  assert.equal(target([twice, passive(device("phone", 21, 21))]), undefined);
+  // The same id with another MAC address is another device, except for the scanner itself.
+  assert.equal(target([deep(20, 20), passive(device("phone", 30, 30))]), "device:mac:02:00:00:00:00:20");
+  assert.equal(target([deep(null, 20), passive(device("phone", 30, 30))]), "device:phone");
+  const toSelf = deep(20, 20);
+  toSelf.devices.push(device("self", "01", 1));
+  toSelf.explicitLinks[0].target = "device:self";
+  assert.equal(target([toSelf, passive(device("self", "02", 1))]), "device:self");
 });
 
 test("[INV-04] devices with different MAC addresses stay separate when an IP address moves between scans", () => {
@@ -348,8 +355,94 @@ test("[INV-15] links of merged devices move to the merged device", () => {
     explicitLinks: [uplink("switch", "ap-copy", { id: "link:moved" }), uplink("ap", "ap-copy", { id: "link:inside" }), uplink("ap-copy", "camera", { id: "link:moved-source" }), uplink("switch", "camera", { id: "link:other" }), uplink("switch", "missing", { id: "link:missing" })],
   });
   const original = structuredClone(raw);
-  const merge = { sourceIds: ["device:ap", "device:ap-copy"], targetId: "device:ap" };
-  const inventory = buildInventory(raw, { devices: {}, merges: [merge], splits: [], audit: [] });
-  assert.deepEqual(inventory.links.map((link) => [link.id, link.source, link.target]), [["link:moved", "device:switch", "device:ap"], ["link:moved-source", "device:ap", "device:camera"], ["link:other", "device:switch", "device:camera"]]);
+  for (const sourceIds of [["device:ap", "device:ap-copy"], ["device:ap-copy"]]) {
+    const inventory = buildInventory(raw, { devices: {}, merges: [{ sourceIds, targetId: "device:ap" }], splits: [], audit: [] });
+    // The target keeps its own addresses also when it is not listed as a source.
+    assert.equal(inventory.devices.find((item) => item.id === "device:ap").ipAssignmentIds.length, 2);
+    assert.deepEqual(inventory.links.map((link) => [link.id, link.source, link.target]), [["link:moved", "device:switch", "device:ap"], ["link:moved-source", "device:ap", "device:camera"], ["link:other", "device:switch", "device:camera"]]);
+  }
   assert.deepEqual(raw, original);
+});
+
+test("[INV-04] devices with different MAC addresses are not combined through an id or a device without a MAC address", () => {
+  const named = (item, name) => ({ ...item, name });
+  const summary = (snapshots) => composeCurrentSnapshot(snapshots).devices.map((item) => [item.id, item.name, item.addresses.map((address) => address.split(".")[3]).join()]);
+  assert.deepEqual(summary([
+    snapshot("1", "deep", { devices: [named(device("1", 20, 20), "A")] }),
+    snapshot("2", "passive", { devices: [named(device("1", 30, 30), "B")] }),
+  ]), [["device:1", "B", "30"], ["device:mac:02:00:00:00:00:20", "A", "20"]]);
+  // The newest scan decides which device the address belongs to.
+  const scan = { method: "icmp-echo", cidr: "192.168.50.0/24", responsiveCount: 1 };
+  assert.deepEqual(summary([
+    snapshot("1", "deep", { devices: [named(device("older", 20, 20), "older")] }),
+    snapshot("2", "standard", { devices: [named(device("newer", 30, 20), "newer")], scan }),
+    snapshot("3", "passive", { devices: [named(device("ap", null, 20), null)] }),
+  ]), [["device:ap", "newer", "20"], ["device:older", "older", "20"]]);
+  assert.deepEqual(summary([
+    snapshot("1", "standard", { devices: [named(device("older", 20, 20), "older")], scan }),
+    snapshot("2", "deep", { devices: [named(device("newer", 30, 20), "newer")] }),
+    snapshot("3", "passive", { devices: [] }),
+  ]), [["device:newer", "newer", "20"], ["device:older", "older", "20"]]);
+});
+
+test("[INV-04, EXT-06] the last successful read of an export decides which links from the deep scan stay", () => {
+  const sw = device("switch", 10, 10), ap = device("ap", 11, 11), camera = device("camera", 12, 12);
+  const base = [sw, ap, camera];
+  const port = (target, label, id = "link:port-8") => uplink("switch", target, { id, label });
+  const withExport = (item, devices) => { item.evidence[0].raw.devices = devices; return item; };
+  const failed = snapshot("4", "passive", { devices: base });
+  const deep = exported("1", "deep", "1111111111111111", base, [port("ap", "old")]);
+
+  // Removed, moved, and relabelled links stay that way when the next read fails.
+  const removed = exported("2", "passive", "2222222222222222", base, []);
+  assert.deepEqual(linkSummary([deep, removed, failed]), []);
+  const moved = exported("2", "passive", "2222222222222222", base, [port("camera", "new")]);
+  assert.deepEqual(linkSummary([deep, moved, failed]), [["new", "device:switch", "device:camera"]]);
+  assert.deepEqual(linkSummary([exported("0", "passive", "3333333333333333", base, [port("camera", "before the deep scan")]), snapshot("1", "deep", { devices: base }), failed]), []);
+
+  // Each file counts on its own.
+  const twoFiles = exported("2", "passive", "2222222222222222", base, [port("ap", "superseded")]);
+  const second = exported("2", "passive", "4444444444444444", base, [port("camera", "other file", "link:b")], undefined, "/exports/b.json");
+  twoFiles.evidence.push(...second.evidence);
+  twoFiles.explicitLinks.push(...second.explicitLinks);
+  assert.deepEqual(linkSummary([deep, twoFiles, exported("3", "passive", "5555555555555555", base, [])]), [["other file", "device:switch", "device:camera"]]);
+  // An imported snapshot can contain a link that its export does not.
+  const inconsistent = exported("1", "deep", "1111111111111111", base, [], []);
+  inconsistent.explicitLinks = structuredClone(deep.explicitLinks);
+  assert.deepEqual(linkSummary([inconsistent, removed]), []);
+
+  // The new endpoint is unknown, so neither the old nor the new connection is shown.
+  const movedToUnknown = exported("2", "passive", "2222222222222222", base, [port("missing", "new")], []);
+  assert.deepEqual(linkSummary([deep, movedToUnknown]), []);
+  const movedSource = exported("2", "passive", "2222222222222222", base, [{ ...port("ap", "new"), source: "device:missing" }], []);
+  assert.deepEqual(linkSummary([deep, movedSource]), []);
+
+  // The passive scan did not find the endpoint, so the deep scan still provides it.
+  const local = exported("1", "deep", "1111111111111111", base, [port("ap", "kept")]);
+  const notFound = withExport(exported("2", "passive", "2222222222222222", [sw], [port("ap", "kept")], []), [{ id: "device:switch" }]);
+  assert.deepEqual(linkSummary([local, notFound]), [["kept", "device:switch", "device:ap"]]);
+
+  // The passive scan found the address at a device with two addresses, so it dropped the link on purpose.
+  const router = device("router", 11, 11, 21);
+  const exportedAp = { id: "device:exported", addresses: ["192.168.50.11"] };
+  const before = withExport(exported("1", "deep", "1111111111111111", [sw, device("router", 11, 11)], [port("exported", "ip only")]), [exportedAp]);
+  before.explicitLinks[0].target = "device:router";
+  const ambiguous = withExport(exported("2", "passive", "2222222222222222", [sw, router], [port("exported", "ip only")], []), [exportedAp]);
+  assert.deepEqual(linkSummary([before, ambiguous]), []);
+  // Only the camera is missing here. The other endpoint is certain by its MAC address, its own id, or its only address.
+  const toCamera = [uplink("exported", "camera", { id: "link:camera", label: "x" })];
+  const earlier = (exportedDevice) => {
+    const item = withExport(exported("1", "deep", "1111111111111111", [device("router", 11, 11), camera], toCamera), [exportedDevice]);
+    item.explicitLinks[0].source = "device:router";
+    return item;
+  };
+  for (const [exportedDevice, devices, source] of [
+    [{ ...exportedAp, mac: "02:00:00:00:00:11" }, [router], "device:router"],
+    [exportedAp, [device("router", 11, 11)], "device:router"],
+    [exportedAp, [device("exported", null, 11), router], "device:router"],
+  ]) {
+    const later = withExport(exported("2", "passive", "2222222222222222", devices, toCamera, []), [exportedDevice]);
+    assert.deepEqual(linkSummary([earlier(exportedDevice), later]), [["x", source, "device:camera"]]);
+  }
+  assert.deepEqual(linkSummary([before]), [["ip only", "device:switch", "device:router"]]);
 });

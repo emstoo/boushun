@@ -2,7 +2,7 @@ import { haveDifferentMacs } from "./mac.js";
 
 /** Returns whether two devices share an IP address and no MAC address shows that they differ. */
 export function sharesAddress(left, right) {
-  return !haveDifferentMacs(left, right) && (left.addresses ?? []).some((address) => right.addresses?.includes(address));
+  return (left.addresses ?? []).some((address) => right.addresses?.includes(address)) && !haveDifferentMacs(left, right);
 }
 
 /**
