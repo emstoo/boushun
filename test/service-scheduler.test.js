@@ -128,3 +128,35 @@ test("[SCH-09] a storage failure is reported and the scheduler keeps checking", 
   assert.match(reports[1], /SyntaxError/);
   assert.doesNotMatch(reports.join("\n"), /private state content/);
 });
+
+test("[SCH-09] a status that cannot be saved is reported without turning a finished scan into a failure", async (t) => {
+  for (const [blockedStatus, expectedRuns, expectedSaved] of [
+    ["completed", 1, ["running"]],
+    ["running", 0, []],
+  ]) {
+    const saved = [];
+    let runs = 0;
+    let reported;
+    const report = new Promise((resolve) => { reported = resolve; });
+    const scheduler = new ServiceScheduler({
+      store: {
+        read: async () => ({ settings: { serviceSchedules: [{ id: "due", enabled: true, nextRunAt: "2026-08-23T00:00:00.000Z", intervalMinutes: 15 }] } }),
+        updateServiceScheduleRuntime: async (id, patch) => {
+          if (patch.lastStatus === blockedStatus) throw Object.assign(new Error("private state content"), { code: "ENOSPC" });
+          saved.push(patch);
+        },
+      },
+      run: async () => { runs += 1; },
+      now: () => new Date("2026-08-23T01:00:00.000Z"),
+      reportError: reported,
+    });
+    t.after(() => scheduler.stop());
+    scheduler.start();
+    const message = await report;
+    scheduler.stop();
+    assert.match(message, /ENOSPC/);
+    assert.doesNotMatch(message, /private state content/);
+    assert.equal(runs, expectedRuns);
+    assert.deepEqual(saved.map((patch) => patch.lastStatus), expectedSaved);
+  }
+});

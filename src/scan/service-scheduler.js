@@ -41,7 +41,7 @@ export class ServiceScheduler {
     this.tick().catch((error) => {
       // JSON parser messages can quote stored observations; report only the error kind.
       const kind = error?.code ?? error?.name ?? "unknown error";
-      this.reportError(`Unable to read or update service schedules (${kind}). Check the data directory; retrying in ${this.intervalMs / 1_000} seconds.`);
+      this.reportError(`Unable to read or update service schedules (${kind}). Check the data directory; schedules are checked again in ${this.intervalMs / 1_000} seconds.`);
     });
   }
 
@@ -53,19 +53,20 @@ export class ServiceScheduler {
       lastStatus: "running",
       lastError: null,
     });
+    // Saved outside the try block so that a storage error is not recorded as a failed scan.
+    await this.store.updateServiceScheduleRuntime(schedule.id, await this.#outcome(schedule));
+  }
+
+  async #outcome(schedule) {
     try {
       await this.run(schedule);
-      await this.store.updateServiceScheduleRuntime(schedule.id, { lastStatus: "completed", lastError: null });
+      return { lastStatus: "completed", lastError: null };
     } catch (error) {
-      if (error?.code === "SCAN_CANCELLED") {
-        await this.store.updateServiceScheduleRuntime(schedule.id, { lastStatus: "cancelled", lastError: null });
-        return;
-      }
-      const busy = error?.code === "SCAN_ACTIVE";
-      await this.store.updateServiceScheduleRuntime(schedule.id, {
-        lastStatus: busy ? "skipped" : "failed",
+      if (error?.code === "SCAN_CANCELLED") return { lastStatus: "cancelled", lastError: null };
+      return {
+        lastStatus: error?.code === "SCAN_ACTIVE" ? "skipped" : "failed",
         lastError: String(error?.message ?? error).slice(0, 500),
-      });
+      };
     }
   }
 }
