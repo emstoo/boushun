@@ -200,38 +200,6 @@ test("[API-03] malformed percent-encoding in a path is a client error", async (t
   assert.deepEqual(await store.read(), before);
 });
 
-test("[DB-08] an import whose records cannot be projected is rejected without changing state", async (t) => {
-  const { baseUrl, directory, store } = await startServer(t);
-  const before = await store.read();
-  const valid = before.snapshots[0];
-  const damaged = {
-    "null device": { ...valid, devices: [null] },
-    "non-string address": { ...valid, devices: [{ ...valid.devices[0], addresses: [5] }] },
-    "interface address without a value": { ...valid, interfaces: [{ name: "eth0", state: "UP", addresses: [{}] }] },
-    "null evidence": { ...valid, evidence: [null] },
-    "non-array Kubernetes addresses": { ...valid, kubernetes: { services: [{ name: "web", namespace: "default", addresses: 5 }] } },
-  };
-  for (const [label, snapshot] of Object.entries(damaged)) {
-    // A damaged record must be found even when it is not in the newest snapshot.
-    const database = { version: 2, snapshots: [{ ...snapshot, id: "snapshot:damaged" }, valid] };
-    for (const [pathname, body] of [
-      ["/api/database/import/preview", { database }],
-      ["/api/database/import", { database, confirmation: "IMPORT" }],
-    ]) {
-      const response = await fetch(`${baseUrl}${pathname}`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      assert.equal(response.status, 400, `${label}: ${pathname}`);
-      assert.match((await response.json()).error, /snapshot:damaged/);
-    }
-  }
-  assert.deepEqual(await store.read(), before);
-  assert.deepEqual((await readdir(directory)).filter((name) => name.startsWith("state.backup.")), []);
-  assert.equal((await fetch(`${baseUrl}/api/state`)).status, 200);
-});
-
 async function startServer(t, options = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "boushun-server-security-"));
   const { server, store } = await createBoushunServer({

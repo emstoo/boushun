@@ -268,7 +268,7 @@ Fixtures include an unchanged STALE neighbor, REACHABLE/PERMANENT/NOARP entries,
 | DB-05 | P1 | Read v1 state | Normalize to the v2 read model and safely write version 2 on the next mutation |
 | DB-06 | P0 | Export the database | Include format, schema, exportedAt, and complete state in a re-importable document |
 | DB-07 | P0 | Preview import of wrapper/raw-v1/raw-v2 data | Validate and summarize without modifying state or creating a backup |
-| DB-08 | P0 | Import malformed JSON, non-object data, unknown versions, bad types, records that cannot be projected, or excess snapshots | Reject and preserve existing state |
+| DB-08 | P0 | Import malformed JSON, non-object data, unknown versions, bad types in any stored field that a view reads, or excess snapshots | Reject with the location of the invalid value and preserve existing state; an accepted import never breaks an endpoint that reads it |
 | DB-09 | P0 | Send an import body over 25 MiB | Reject without adopting the body or changing state |
 | DB-10 | P0 | Use incorrect confirmation or import/reset during an active scan | Reject without changing backup or state |
 | DB-11 | P0 | Import or reset successfully | Write a complete 0600 pre-change backup, then replace state atomically |

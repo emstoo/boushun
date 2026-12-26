@@ -1,6 +1,7 @@
 import { chmod, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { orderedIdentityOperations } from "../domain/identity-operations.js";
+import { assertImportableInterfacePolicies, assertImportableOverrides, assertImportableSnapshot } from "./import-schema.js";
 
 const EMPTY_OVERRIDES = Object.freeze({ devices: {}, merges: [], splits: [], audit: [] });
 const EMPTY_STATE = Object.freeze({ version: 2, snapshots: [], layout: {}, overrides: EMPTY_OVERRIDES, settings: { interfaces: {}, serviceSchedules: [] }, notifications: [] });
@@ -63,18 +64,14 @@ export class JsonStore {
     };
   }
 
-  // `verify` receives the normalized state and throws to reject the import.
-  async previewDatabaseImport(input, { verify = () => {} } = {}) {
+  async previewDatabaseImport(input) {
     await this.writeQueue;
-    const state = validateDatabaseImport(input, this.maxSnapshots);
-    verify(state);
-    return summarizeDatabase(state);
+    return summarizeDatabase(validateDatabaseImport(input, this.maxSnapshots));
   }
 
-  async importDatabase(input, { verify = () => {} } = {}) {
+  async importDatabase(input) {
     return this.#enqueue(async () => {
       const imported = validateDatabaseImport(input, this.maxSnapshots);
-      verify(imported);
       const current = await this.#readUnqueued();
       const backup = await this.#backup(current, "import");
       await this.#write(imported);
@@ -336,25 +333,7 @@ function validateDatabaseImport(input, maxSnapshots) {
   if (![1, 2].includes(candidate.version)) throw badRequest("Database version must be 1 or 2");
   if (!Array.isArray(candidate.snapshots)) throw badRequest("Database snapshots must be an array");
   if (candidate.snapshots.length > maxSnapshots) throw badRequest(`Database contains more than ${maxSnapshots} snapshots`);
-  for (const snapshot of candidate.snapshots) {
-    if (!isRecord(snapshot) || !validId(snapshot.id)) throw badRequest("Every snapshot must have a valid id");
-    if (validDate(snapshot.observedAt) === null) {
-      throw badRequest(`Snapshot ${snapshot.id} has an invalid observedAt value`);
-    }
-    for (const key of ["devices", "interfaces", "routes", "resolver", "scanCandidates", "evidence", "explicitLinks", "sources", "warnings"]) {
-      assertOptionalArray(snapshot, key, `Snapshot ${snapshot.id}`);
-    }
-    assertOptionalRecord(snapshot, "discovery", `Snapshot ${snapshot.id}`);
-    for (const key of ["dhcp", "mdns", "ssdp"]) assertOptionalArray(snapshot.discovery, key, `Snapshot ${snapshot.id} discovery`);
-    for (const key of ["tcpServices", "udpServices", "kubernetes", "snmp", "controller"]) {
-      assertOptionalRecord(snapshot, key, `Snapshot ${snapshot.id}`);
-    }
-    for (const key of ["ports", "endpoints", "uncertainEndpoints"]) assertOptionalArray(snapshot.tcpServices, key, `Snapshot ${snapshot.id} TCP services`);
-    for (const key of ["ports", "endpoints", "uncertainEndpoints"]) assertOptionalArray(snapshot.udpServices, key, `Snapshot ${snapshot.id} UDP services`);
-    for (const key of ["nodes", "services"]) assertOptionalArray(snapshot.kubernetes, key, `Snapshot ${snapshot.id} Kubernetes data`);
-    assertOptionalArray(snapshot.snmp, "observations", `Snapshot ${snapshot.id} SNMP data`);
-    for (const key of ["devices", "links", "services"]) assertOptionalArray(snapshot.controller, key, `Snapshot ${snapshot.id} controller data`);
-  }
+  for (const snapshot of candidate.snapshots) assertImportableSnapshot(snapshot);
   if (candidate.layout !== undefined && !isRecord(candidate.layout)) throw badRequest("Database layout must be an object");
   if (candidate.overrides !== undefined && !isRecord(candidate.overrides)) throw badRequest("Database overrides must be an object");
   if (candidate.settings !== undefined && !isRecord(candidate.settings)) throw badRequest("Database settings must be an object");
@@ -364,8 +343,10 @@ function validateDatabaseImport(input, maxSnapshots) {
   for (const key of ["merges", "splits", "audit"]) {
     if (overrides[key] !== undefined && !Array.isArray(overrides[key])) throw badRequest(`Override ${key} must be an array`);
   }
+  assertImportableOverrides(overrides);
   const settings = candidate.settings ?? {};
   if (settings.interfaces !== undefined && !isRecord(settings.interfaces)) throw badRequest("Interface settings must be an object");
+  assertImportableInterfacePolicies(settings.interfaces ?? {});
   if (settings.serviceSchedules !== undefined && !Array.isArray(settings.serviceSchedules)) throw badRequest("Service schedules must be an array");
   for (const schedule of settings.serviceSchedules ?? []) sanitizeServiceSchedule(schedule);
   for (const notification of candidate.notifications ?? []) sanitizeNotification(notification);
@@ -393,18 +374,6 @@ function summarizeDatabase(state) {
 
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function assertOptionalArray(owner, key, context) {
-  if (owner?.[key] !== undefined && owner[key] !== null && !Array.isArray(owner[key])) {
-    throw badRequest(`${context} ${key} must be an array`);
-  }
-}
-
-function assertOptionalRecord(owner, key, context) {
-  if (owner?.[key] !== undefined && owner[key] !== null && !isRecord(owner[key])) {
-    throw badRequest(`${context} ${key} must be an object`);
-  }
 }
 
 function normalizeState(state) {
