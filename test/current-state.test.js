@@ -388,6 +388,37 @@ test("[INV-04, EXT-06] an unresolved link does not use an older device of anothe
   }
 });
 
+test("[INV-04, EXT-06] an unresolved link prefers the device that the same export meant earlier", () => {
+  const scan = (id, source, ...devices) => snapshot(id, "deep", {
+    evidence: [{ id: `evidence:${id}`, type: "controller-export", source }, { id: "evidence:snmp", type: "snmpv3" }],
+    devices: [device("switch", 10, 10), ...devices.map((item) => ({ ...item, source: "controller-export", evidenceIds: [`evidence:${id}`] }))],
+    explicitLinks: devices.map((item) => ({ ...uplink("switch", "router", { id: `link:${item.mac}` }), evidenceIds: ["evidence:snmp"] })),
+    scan: { method: "icmp-echo", cidr: "192.168.50.0/24", probes: devices.map((item) => ({ address: item.addresses[0], result: "response", observedAt: `2026-08-22T00:0${id}:00.000Z`, evidenceId: "evidence:1" })) },
+  });
+  const [first, second] = [scan("1", FILE, device("router", 21, 21)), scan("2", "/exports/b.json", device("router", 20, 20))];
+  const target = (history, source) => {
+    const last = snapshot("3", "passive", { devices: [device("switch", 10, 10)], evidence: [{ id: "evidence:3", type: "controller-export", source }] });
+    const current = composeCurrentSnapshot([...history, withUnresolved(last, [uplink("switch", "router", { label: "x" })])]);
+    return current.explicitLinks.filter((link) => link.label === "x").map((link) => current.devices.find((item) => item.id === link.target).mac);
+  };
+  for (const history of [[first, second], [second, first].map((item, index) => ({ ...item, observedAt: `2026-08-22T00:0${index + 1}:00.000Z` }))]) {
+    assert.deepEqual(target(history, FILE), ["02:00:00:00:00:21"]);
+    assert.deepEqual(target(history, "/exports/b.json"), ["02:00:00:00:00:20"]);
+  }
+  // A file that declares the id without an address does not mean the device of another file.
+  const declaring = withUnresolved(snapshot("3", "passive", { devices: [device("switch", 10, 10)], evidence: [{ id: "evidence:3", type: "controller-export", source: FILE, raw: { devices: [{ id: "device:router" }] } }] }), [uplink("switch", "router", { label: "x" })]);
+  assert.deepEqual(linkSummary([second, declaring]).filter(([label]) => label === "x"), []);
+  // A third file means the newest one.
+  assert.deepEqual(target([first, second], "/exports/c.json"), ["02:00:00:00:00:20"]);
+});
+
+test("[INV-04, EXT-06] links never lead to a device that the current state does not contain", () => {
+  // The newest scan could not read the interfaces of the scanner.
+  const before = snapshot("1", "deep", { devices: [device("self", "01", 1), device("switch", 10, 10)], explicitLinks: [uplink("switch", "self", { id: "link:fdb", label: "fdb" })] });
+  const last = withUnresolved(snapshot("2", "passive", { devices: [device("switch", 10, 10)] }), [uplink("switch", "self", { label: "x" })]);
+  assert.deepEqual(linkSummary([before, last]), []);
+});
+
 test("[INV-04, EXT-06] an unresolved link does not use a device whose response came from an address that has moved", () => {
   const sw = device("switch", 10, 10);
   const evidence = [{ id: "evidence:snmp", type: "snmpv3" }];

@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { collectControllerSnapshots } from "../src/collectors/controller.js";
-import { lastExports } from "../src/domain/controller-exports.js";
+import { lastExports, withLinkIds } from "../src/domain/controller-exports.js";
 
 test("[EXT-06, EXT-08, API-11] controller exports retain schema fields without exposing out-of-schema markers", async (t) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "boushun-controller-"));
@@ -143,6 +143,14 @@ test("[EXT-06] controller links without an id keep the same id when the export i
   await writeFile(otherPath, JSON.stringify({ links: [link] }));
   const both = await collectControllerSnapshots([exportPath, otherPath], "2026-08-31T00:00:00.000Z");
   assert.equal(new Set(both.links.map((item) => item.id)).size, both.links.length);
+});
+
+test("[EXT-06] a generated link id is not the one that another link of the export has", () => {
+  const [{ id }] = withLinkIds([{ source: "a", target: "b" }], "/exports/a.json");
+  const links = [{ source: "a", target: "b" }, { id, source: "c", target: "d" }, { source: "a", target: "b" }];
+  const ids = withLinkIds(links, "/exports/a.json").map((link) => link.id);
+  assert.equal(ids[1], id);
+  assert.equal(new Set(ids).size, 3);
 });
 
 test("[EXT-06, EXT-07] a controller export that cannot be read keeps the content of its last successful read", async (t) => {

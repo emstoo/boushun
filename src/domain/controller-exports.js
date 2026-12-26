@@ -9,10 +9,12 @@ import { normalizeEui64 } from "./mac.js";
  */
 export function withLinkIds(links, filePath) {
   const counts = new Map();
+  const used = new Set(links.map((link) => link.id));
   return links.map((link) => {
     if ((link.id ?? null) !== null) return link;
     const id = linkIdFor([filePath, link.source, link.target, link.layer, link.relation]);
-    const index = counts.get(id) ?? 0;
+    let index = counts.get(id) ?? 0;
+    while (used.has(`${id}:${index}`)) index += 1;
     counts.set(id, index + 1);
     return { ...link, id: `${id}:${index}` };
   });
