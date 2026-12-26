@@ -1,10 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { collectDemo } from "../src/collectors/demo.js";
+import { collectNetwork } from "../src/collectors/network.js";
+import { collectTcpServices } from "../src/collectors/tcp-services.js";
+import { collectUdpServices } from "../src/collectors/udp-services.js";
 import { createBoushunServer } from "../src/server.js";
+import { applyDamage, completeDatabase, completeOverrides, completeSnapshot, damageTo, post } from "./helpers/database-fixture.js";
 
 const DAMAGED_ID = "snapshot:damaged";
 const SNAPSHOTS_PER_IMPORT = 10;
@@ -16,8 +20,8 @@ test("[DB-08] damaged records are rejected with their location and without chang
   const [device] = valid.devices;
   const damagedSnapshots = {
     "devices[0]": { devices: [null] },
-    "devices[0].addresses[0]": { devices: [{ ...device, interface: "docker0", addresses: [5] }] },
-    "devices[0].name": { devices: [{ ...device, name: 1 }] },
+    "devices[0].addresses[0]": { devices: [{ ...device, interface: "docker0", addresses: [{}] }] },
+    "devices[0].name": { devices: [{ ...device, name: {} }] },
     "interfaces[0].addresses[0].address": { interfaces: [{ name: "eth0", state: "UP", addresses: [{}] }] },
     "evidence[0]": { evidence: [null], devices: [] },
     "evidence[0].type": { evidence: [{ id: "evidence:untyped" }] },
@@ -25,6 +29,9 @@ test("[DB-08] damaged records are rejected with their location and without chang
     "sources[0]": { sources: [null], devices: [] },
     "discovery.mdns[0].evidenceIds": { discovery: { mdns: [{ responderAddress: "192.168.50.9", evidenceIds: 5 }] } },
     "kubernetes.services[0].addresses": { kubernetes: { services: [{ name: "web", namespace: "default", addresses: 5 }] } },
+    "interfaces[0].mac": { interfaces: [{ ...valid.interfaces[0], mac: "\ud800" }] },
+    "explicitLinks[0].addresses": { explicitLinks: [{ ...valid.explicitLinks[0], addresses: 5 }] },
+    "tcpServices.endpoints[0].latencyMs": { tcpServices: { ...valid.tcpServices, endpoints: [{ ...valid.tcpServices.endpoints[0], latencyMs: { toString: null } }] } },
   };
   for (const [location, patch] of Object.entries(damagedSnapshots)) {
     // An older snapshot is not part of the newest view, but history still reads it.
@@ -44,7 +51,21 @@ test("[DB-08] damaged records are rejected with their location and without chang
     await assertRejected({ version: 2, snapshots: [valid], overrides }, `Database overrides ${location} must be`);
   }
 
-  await assertRejected({ version: 2, snapshots: [{ ...valid, id: "line\nbreak" }] }, "Every snapshot must have a valid id");
+  const { settings, notifications } = completeDatabase([]);
+  const [schedule] = settings.serviceSchedules;
+  for (const [location, patch] of [["id", { id: "\ud800" }], ["intervalMinutes", { intervalMinutes: { toString: null } }]]) {
+    const damaged = { ...settings, serviceSchedules: [{ ...schedule, ...patch }] };
+    await assertRejected({ version: 2, snapshots: [], settings: damaged }, `Database settings serviceSchedules[0].${location} must be`);
+  }
+  for (const location of ["address", "port"]) {
+    const damaged = [{ ...notifications[0], [location]: { toString: null } }];
+    await assertRejected({ version: 2, snapshots: [], notifications: damaged }, `Database notifications[0].${location} must be`);
+  }
+
+  // Snapshot ids become a URL path segment and a quoted file name.
+  for (const id of ["line\nbreak", 'quote"', "back\\slash", ".."]) {
+    await assertRejected({ version: 2, snapshots: [{ ...valid, id }] }, "Every snapshot must have a valid id");
+  }
   assert.deepEqual(await store.read(), before);
   assert.deepEqual((await readdir(directory)).filter((name) => name.startsWith("state.backup.")), []);
 
@@ -64,12 +85,7 @@ test("[DB-08] damaged records are rejected with their location and without chang
 test("[DB-06, DB-08] an accepted import never breaks an endpoint that reads it", async (t) => {
   const { baseUrl } = await startServer(t);
   const newest = completeSnapshot("snapshot:newest", 59);
-  const databaseWith = (snapshots, overrides) => ({
-    version: 2,
-    snapshots: [...snapshots, newest],
-    overrides,
-    settings: { interfaces: { docker0: { map: true, identity: true, scan: true } }, serviceSchedules: [] },
-  });
+  const databaseWith = (snapshots, overrides = completeOverrides()) => ({ ...completeDatabase([...snapshots, newest]), overrides });
   const accepts = async (database, label) => {
     const response = await post(`${baseUrl}/api/database/import/preview`, { database });
     const { error } = await response.json();
@@ -98,26 +114,56 @@ test("[DB-06, DB-08] an accepted import never breaks an endpoint that reads it",
   };
 
   const snapshot = completeSnapshot(DAMAGED_ID, 0);
-  const overrides = completeOverrides();
-  await importAndRead(databaseWith([snapshot], overrides), "an undamaged import");
+  await importAndRead(databaseWith([snapshot]), "an undamaged import");
 
   const accepted = [];
   let rejectedCount = 0;
-  for (const { label, damaged } of damagedCopies(snapshot)) {
-    if (await accepts(databaseWith([damaged], overrides), label)) accepted.push({ label, damaged });
+  for (const change of damageTo(snapshot)) {
+    const damaged = applyDamage(snapshot, [change]);
+    if (await accepts(databaseWith([damaged]), change.label)) accepted.push({ label: change.label, damaged });
     else rejectedCount += 1;
   }
   assert.ok(accepted.length > 100 && rejectedCount > 100, `${accepted.length} accepted, ${rejectedCount} rejected`);
   for (let start = 0; start < accepted.length; start += SNAPSHOTS_PER_IMPORT) {
     const batch = accepted.slice(start, start + SNAPSHOTS_PER_IMPORT);
     const snapshots = batch.map(({ damaged }, index) => ({ ...damaged, id: `${DAMAGED_ID}:${index}` }));
-    await importAndRead(databaseWith(snapshots, overrides), batch.map(({ label }, index) => `${index}: ${label}`).join(", "));
+    await importAndRead(databaseWith(snapshots), batch.map(({ label }, index) => `${index}: ${label}`).join(", "));
   }
+});
 
-  for (const { label, damaged } of damagedCopies(overrides)) {
-    const database = databaseWith([snapshot], damaged);
-    if (await accepts(database, label)) await importAndRead(database, label);
+test("[DB-06, EXT-06] numeric controller names and ids stay importable and are stored as text", async (t) => {
+  const { baseUrl, store } = await startServer(t);
+  const base = completeSnapshot("snapshot:controller", 1);
+  const snapshot = {
+    ...base,
+    devices: [...base.devices, { id: 7, name: 123, interface: 3, mac: "02:00:00:00:00:77", addresses: ["192.168.50.77"], evidenceIds: [9] }],
+    explicitLinks: [{ id: 4, source: 7, target: "device:self", layer: 2, relation: "controller-uplink", confidence: "strong", evidenceIds: [9] }],
+    scan: { ...base.scan, probes: [{ address: "192.168.50.77", result: "response", observedAt: base.observedAt }] },
+    controller: { services: [{ id: 12, name: 53, namespace: 10, kind: 1, addresses: ["192.168.50.77"], ports: [{ protocol: "TCP", port: "80", nodePort: "30080" }] }] },
+  };
+  const database = { version: 2, snapshots: [snapshot] };
+  for (const pathname of ["/api/database/import/preview", "/api/database/import"]) {
+    const response = await post(`${baseUrl}${pathname}`, { database, confirmation: "IMPORT" });
+    assert.equal(response.status, 200, await response.text());
   }
+  const [stored] = (await store.read()).snapshots;
+  const { id, name, interface: networkInterface, evidenceIds } = stored.devices.at(-1);
+  assert.deepEqual({ id, name, networkInterface, evidenceIds }, { id: "7", name: "123", networkInterface: "3", evidenceIds: ["9"] });
+  assert.equal(stored.explicitLinks[0].source, "7");
+  const state = await (await fetch(`${baseUrl}/api/state`)).json();
+  assert.ok(state.topologies.physical.nodes.some((node) => node.id === "7" && node.label === "123"));
+  assert.ok(state.inventory.services.some((service) => service.id === "12" && service.name === "53"));
+});
+
+test("[DB-06] snapshots from the real collectors can be exported and imported again", async (t) => {
+  const { baseUrl, directory, store } = await startServer(t);
+  const collected = await collectWithSparseSources(directory);
+  for (const snapshot of collected) await store.saveSnapshot(snapshot);
+  const exported = await (await fetch(`${baseUrl}/api/database/export`)).json();
+  const response = await post(`${baseUrl}/api/database/import/preview`, { database: exported });
+  const body = await response.json();
+  assert.equal(response.status, 200, body.error);
+  assert.equal(body.summary.snapshots, exported.state.snapshots.length);
 });
 
 test("[DB-08] an identifier named after an object prototype cannot alter shared objects", async (t) => {
@@ -137,101 +183,63 @@ test("[DB-08] an identifier named after an object prototype cannot alter shared 
   assert.equal(Object.hasOwn(state.presence, "__proto__"), true);
 });
 
-function completeSnapshot(id, minute) {
-  const observedAt = new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString();
-  const demo = collectDemo(() => new Date(observedAt), { includeServices: true });
-  const [self, router] = demo.devices;
-  const evidenceIds = ["evidence:demo:router"];
-  const service = {
-    name: "web",
-    namespace: "default",
-    kind: "kubernetes-loadbalancer",
-    addresses: ["192.168.50.200"],
-    clusterAddresses: ["10.96.0.10"],
-    ports: [{ name: "http", protocol: "TCP", port: 80, nodePort: 30_080 }],
-    evidenceIds,
-  };
-  const announcement = { address: router.addresses[0], responderAddress: router.addresses[0], observedAt, source: "mdns", evidenceIds };
-  return {
-    ...demo,
-    id,
-    profile: "deep",
-    // Two identities share one MAC so that the timeline has labels to compare.
-    devices: [
-      { ...router, sourceKinds: ["neighbor-cache"], tags: ["core"], manufacturer: "Example", model: "R1", os: "Linux" },
-      self,
-      { ...router, id: "device:hidden", name: "second", addresses: ["192.168.50.7"], interface: "docker0" },
-    ],
-    evidence: demo.evidence.filter((item) => item.id === evidenceIds[0]),
-    explicitLinks: [{ ...demo.explicitLinks[0], target: self.id }],
-    scan: { ...demo.scan, method: "icmp-echo", probes: demo.scan.probes.slice(0, 1) },
-    tcpServices: { ...demo.tcpServices, endpoints: demo.tcpServices.endpoints.slice(0, 1) },
-    udpServices: { ...demo.udpServices, endpoints: demo.udpServices.endpoints.slice(0, 1) },
-    discovery: {
-      dhcp: [{ address: "192.168.50.101", hostname: "laptop.demo.test", mac: "02:00:00:00:01:01", source: "dhcp", evidenceIds }],
-      mdns: [{ ...announcement, hostname: "camera.local" }],
-      ssdp: [{ ...announcement, name: "camera", manufacturer: "Example", model: "C1", source: "ssdp" }],
+// Leaves out or nulls every value that a source may not know.
+async function collectWithSparseSources(directory) {
+  const controllerPath = path.join(directory, "controller.json");
+  await writeFile(controllerPath, JSON.stringify({
+    devices: [{ id: 7, name: 9, mac: "02:00:00:00:00:09", addresses: ["192.168.50.9"], role: {} }, { mac: "02:00:00:00:00:10" }, { name: "unplaced" }],
+    links: [{ source: 7, target: "device:self" }],
+    services: [{ name: "web", ports: [{ port: 443 }] }, { id: null }, {}],
+  }));
+  const interfaces = [
+    { ifname: "lo", addr_info: [{ family: "inet", local: "127.0.0.1", prefixlen: 8 }] },
+    { ifindex: 2, ifname: "eth0", address: "02:00:00:00:00:50", operstate: "UP", mtu: 1500, addr_info: [{ family: "inet", local: "192.168.50.50", prefixlen: 24, scope: "global" }] },
+    { ifindex: 3, ifname: "tun0", operstate: "DOWN", addr_info: [] },
+  ];
+  const routes = [
+    { dst: "default", gateway: "192.168.50.1", dev: "eth0" },
+    { dst: "192.168.50.0/24", dev: "eth0", prefsrc: "192.168.50.50" },
+    { dst: "10.0.0.0/8", type: "blackhole" },
+  ];
+  const neighbors = [
+    { dst: "192.168.50.1", dev: "eth0", lladdr: "02:00:00:00:00:01", state: ["REACHABLE"] },
+    { dst: "192.168.50.7", dev: "eth0" },
+  ];
+  const options = {
+    dataDirectory: directory,
+    ouiPath: path.join(directory, "missing-oui.csv"),
+    controllerSnapshotPaths: [controllerPath, path.join(directory, "missing-controller.json")],
+    allowedCIDRs: ["192.168.50.0/24"],
+    cidr: "192.168.50.0/30",
+    runner: async (command, args) => {
+      if (command === "ip") return { stdout: JSON.stringify({ address: interfaces, route: routes, neigh: neighbors }[args[1]]) };
+      if (args.at(-1) === "192.168.50.1") return { stdout: "" };
+      throw Object.assign(new Error("timeout"), { code: 1 });
     },
-    kubernetes: {
-      available: true,
-      nodeStatus: "connected",
-      serviceStatus: "connected",
-      retrievedAt: observedAt,
-      nodes: [{
-        name: "node-1",
-        addresses: router.addresses,
-        roles: ["worker"],
-        osImage: "Linux",
-        architecture: "amd64",
-        conditions: [{ type: "Ready", status: "True", lastHeartbeatTime: observedAt }],
-        evidenceIds,
-      }],
-      services: [service],
+    textReader: async (file) => (file === "/etc/resolv.conf" ? "nameserver 192.168.50.1\n" : "1 02:00:00:00:00:08 192.168.50.8 * *\n"),
+    reverseLookup: async () => [],
+    kubernetesApi: {
+      listNode: async () => ({ items: [{}, { metadata: { name: "node-1" }, status: { addresses: [{ type: "InternalIP", address: "192.168.50.1" }], conditions: [{ type: "Ready", status: "True" }] } }] }),
+      listServiceForAllNamespaces: async () => ({ items: [{ metadata: { name: "web", namespace: "default" }, spec: { type: "LoadBalancer", ports: [{ port: 80 }] } }, { spec: { clusterIP: "None" } }] }),
     },
-    snmp: { targetCount: 1, observations: [{ target: router.addresses[0], name: "gateway", observedAt, evidenceIds }] },
-    controller: { services: [{ ...service, id: "service:controller", kind: "controller-service", addresses: self.addresses }] },
-    warnings: ["synthetic warning"],
+    discoveryCollector: async () => ({
+      mdns: [{ address: "192.168.50.9", hostname: null, source: "mdns", responderAddress: "192.168.50.9", evidenceIds: [] }],
+      ssdp: [{ address: "192.168.50.9", name: null, model: null, location: null, source: "ssdp", evidenceIds: [] }],
+      evidence: [],
+      warnings: [],
+    }),
+    snmpCollector: async () => ({ observations: [{ target: "192.168.50.1", name: null, description: null, interfaces: [], fdb: [], lldp: [], evidenceIds: [] }], evidence: [], warnings: [] }),
+    snmpTargets: [],
   };
-}
-
-function completeOverrides() {
-  const at = "2026-01-01T00:00:00.000Z";
-  const merge = { id: "merge:1", sourceIds: ["device:router", "device:hidden"], targetId: "device:router", name: "gateway", role: "gateway" };
-  const split = { id: "split:1", sourceId: "device:router", targetId: "device:manual:second", addresses: ["192.168.50.7"], name: "second", role: "host" };
-  return {
-    devices: { "device:self": { name: "probe", role: "scanner", tags: ["local"] } },
-    merges: [merge],
-    splits: [split],
-    audit: [
-      { id: "audit:1", at, actor: "local-user", action: "device.recommended-split", details: { splits: [split] } },
-      { id: "audit:2", at, actor: "local-user", action: "device.merge", details: merge },
-    ],
-  };
-}
-
-// Yields one copy per field and unexpected value. The unpaired surrogate also stands
-// for text that is neither a date nor a number.
-function* damagedCopies(original) {
-  for (const keys of pathsIn(original)) {
-    for (const value of [undefined, null, 5, "\ud800", {}, [null]]) {
-      const damaged = structuredClone(original);
-      const owner = keys.slice(0, -1).reduce((current, key) => current[key], damaged);
-      if (value === undefined && Array.isArray(owner)) continue;
-      owner[keys.at(-1)] = value;
-      yield { label: `${keys.join(".")} = ${JSON.stringify(value)}`, damaged };
-    }
+  const snapshots = [];
+  for (const profile of ["local", "passive", "standard", "deep"]) snapshots.push(await collectNetwork({ ...options, profile }));
+  const probe = async (address, port) => ({ state: port === 443 ? "open" : "open-or-filtered", latencyMs: null });
+  for (const [key, collect] of [["tcpServices", collectTcpServices], ["udpServices", collectUdpServices]]) {
+    const { evidence, source, ...result } = await collect({ cidr: options.cidr, ports: [53, 443], allowedCIDRs: options.allowedCIDRs, connector: probe, prober: probe });
+    const base = snapshots[1];
+    snapshots.push({ ...base, id: `${base.id}:${key}`, [key]: result, evidence: [...base.evidence, ...evidence], sources: [...base.sources, source] });
   }
-}
-
-// The first element stands for its array; the elements share one shape.
-function pathsIn(value, prefix = []) {
-  if (value === null || typeof value !== "object") return [];
-  const keys = Array.isArray(value) ? (value.length ? [0] : []) : Object.keys(value);
-  return keys.flatMap((key) => [[...prefix, key], ...pathsIn(value[key], [...prefix, key])]);
-}
-
-function post(url, body) {
-  return fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  return snapshots;
 }
 
 async function startServer(t) {

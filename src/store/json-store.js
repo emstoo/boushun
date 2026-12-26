@@ -1,7 +1,7 @@
 import { chmod, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { orderedIdentityOperations } from "../domain/identity-operations.js";
-import { assertImportableInterfacePolicies, assertImportableOverrides, assertImportableSnapshot } from "./import-schema.js";
+import { assertImportableNotifications, assertImportableOverrides, assertImportableSettings, assertImportableSnapshot, withTextIdentifiers } from "../domain/record-schema.js";
 
 const EMPTY_OVERRIDES = Object.freeze({ devices: {}, merges: [], splits: [], audit: [] });
 const EMPTY_STATE = Object.freeze({ version: 2, snapshots: [], layout: {}, overrides: EMPTY_OVERRIDES, settings: { interfaces: {}, serviceSchedules: [] }, notifications: [] });
@@ -333,6 +333,7 @@ function validateDatabaseImport(input, maxSnapshots) {
   if (![1, 2].includes(candidate.version)) throw badRequest("Database version must be 1 or 2");
   if (!Array.isArray(candidate.snapshots)) throw badRequest("Database snapshots must be an array");
   if (candidate.snapshots.length > maxSnapshots) throw badRequest(`Database contains more than ${maxSnapshots} snapshots`);
+  candidate = { ...candidate, snapshots: candidate.snapshots.map(withTextIdentifiers) };
   for (const snapshot of candidate.snapshots) assertImportableSnapshot(snapshot);
   if (candidate.layout !== undefined && !isRecord(candidate.layout)) throw badRequest("Database layout must be an object");
   if (candidate.overrides !== undefined && !isRecord(candidate.overrides)) throw badRequest("Database overrides must be an object");
@@ -346,9 +347,10 @@ function validateDatabaseImport(input, maxSnapshots) {
   assertImportableOverrides(overrides);
   const settings = candidate.settings ?? {};
   if (settings.interfaces !== undefined && !isRecord(settings.interfaces)) throw badRequest("Interface settings must be an object");
-  assertImportableInterfacePolicies(settings.interfaces ?? {});
   if (settings.serviceSchedules !== undefined && !Array.isArray(settings.serviceSchedules)) throw badRequest("Service schedules must be an array");
+  assertImportableSettings(settings);
   for (const schedule of settings.serviceSchedules ?? []) sanitizeServiceSchedule(schedule);
+  assertImportableNotifications(candidate.notifications ?? []);
   for (const notification of candidate.notifications ?? []) sanitizeNotification(notification);
 
   const normalized = normalizeState(structuredClone(candidate));

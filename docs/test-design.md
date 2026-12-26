@@ -132,7 +132,7 @@ Fixtures include an unchanged STALE neighbor, REACHABLE/PERMANENT/NOARP entries,
 | EXT-04 | P1 | Both API calls fail or time out | Mark the source unavailable without exposing credential or authentication material |
 | EXT-05 | P0 | Abort the collector | End bounded API calls and do not persist a snapshot |
 | EXT-06 | P1 | Import controller devices, links, and services | Enrich devices by MAC/address and add new entities/evidence without duplicates |
-| EXT-07 | P1 | A controller file is missing, malformed, or partial | Preserve results from other files, mark the source degraded, and return a safe file-specific warning |
+| EXT-07 | P1 | A controller file is missing, malformed, or partial | Preserve valid fields and results from other files, mark the source degraded, and return a safe file-specific warning |
 | EXT-08 | P0 | A controller document contains an out-of-schema secret marker | The marker never reaches a public API or evidence record; treat this as a security acceptance gate |
 | EXT-09 | P1 | Receive duplicate or malformed mDNS/SSDP packets or a socket error | Deduplicate valid replies, ignore malformed packets, and close sockets at timeout or abort |
 | EXT-10 | P0 | SNMP host/user/auth/priv fields are incomplete, or credential-bearing JSON is malformed | Reject invalid configuration before scanning; expose only a fixed safe error, never parser excerpts or file paths |
@@ -266,9 +266,9 @@ Fixtures include an unchanged STALE neighbor, REACHABLE/PERMANENT/NOARP entries,
 | DB-03 | P0 | Submit concurrent writes | Serialize them without lost updates, partial JSON, or temporary-file collision |
 | DB-04 | P0 | Save more snapshots than retained | Keep the latest 50 in order |
 | DB-05 | P1 | Read v1 state | Normalize to the v2 read model and safely write version 2 on the next mutation |
-| DB-06 | P0 | Export the database | Include format, schema, exportedAt, and complete state in a re-importable document |
+| DB-06 | P0 | Export the database | Include format, schema, exportedAt, and complete state in a re-importable document, including snapshots that contain numeric controller names or ids |
 | DB-07 | P0 | Preview import of wrapper/raw-v1/raw-v2 data | Validate and summarize without modifying state or creating a backup |
-| DB-08 | P0 | Import malformed JSON, non-object data, unknown versions, bad types in any stored field that a view reads, or excess snapshots | Reject with the location of the invalid value and preserve existing state; an accepted import never breaks an endpoint that reads it |
+| DB-08 | P0 | Import malformed JSON, non-object data, unknown versions, bad types in any stored field that a view reads, or excess snapshots | Reject with the location of the invalid value and preserve existing state; an accepted import never breaks an endpoint that reads it or the web app |
 | DB-09 | P0 | Send an import body over 25 MiB | Reject without adopting the body or changing state |
 | DB-10 | P0 | Use incorrect confirmation or import/reset during an active scan | Reject without changing backup or state |
 | DB-11 | P0 | Import or reset successfully | Write a complete 0600 pre-change backup, then replace state atomically |

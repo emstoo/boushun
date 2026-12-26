@@ -47,3 +47,31 @@ test("[EXT-07] malformed controller fields do not discard valid fields or other 
   assert.equal(result.warnings.length, 2);
   assert.match(result.warnings[0], /devices must be an array/);
 });
+
+test("[EXT-06, EXT-07] controller fields are stored as text or ignored when no reader can use them", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "boushun-controller-types-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const exportPath = path.join(directory, "types.json");
+  await writeFile(exportPath, JSON.stringify({
+    devices: [
+      { id: 7, name: 123, mac: "02:00:00:00:00:07", addresses: ["192.168.50.7"], model: 9, role: { kind: "host" } },
+      { id: "device:b", name: null, addresses: ["192.168.50.8"], role: ["host"] },
+    ],
+    links: [{ source: 7, target: "device:b", layer: 2 }],
+    services: [{ id: 12, name: 53, ports: 5 }],
+  }));
+
+  const result = await collectControllerSnapshots([exportPath], "2026-08-31T00:00:00.000Z");
+  const [first, second] = result.devices.map(({ evidenceIds, ...device }) => device);
+  assert.deepEqual(first, { id: "7", name: "123", mac: "02:00:00:00:00:07", addresses: ["192.168.50.7"], model: 9 });
+  assert.deepEqual(second, { id: "device:b", name: null, addresses: ["192.168.50.8"] });
+  assert.equal(result.links[0].source, "7");
+  assert.equal(result.links[0].layer, "2");
+  assert.equal(result.services[0].id, "12");
+  assert.equal(result.services[0].name, "53");
+  assert.equal(Object.hasOwn(result.services[0], "ports"), false);
+  assert.deepEqual(result.warnings, [
+    `Controller export ${exportPath}: ignored invalid devices role values`,
+    `Controller export ${exportPath}: ignored invalid services ports values`,
+  ]);
+});

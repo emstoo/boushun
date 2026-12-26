@@ -73,6 +73,8 @@ Vendor bridge scripts can periodically produce read-only JSON for Boushun while 
 
 An optional top-level `observedAt` ISO timestamp records when the bridge observed the source data. Missing, invalid, or future timestamps are treated as unknown. Reading the file again updates retrieval time only; even a reported `UP` state remains candidate evidence rather than a direct response. Unchanged content retains its evidence identity.
 
+Names and ids are stored as text, so a numeric id such as `7` becomes `"7"`. A field whose value has an unusable type, such as an object in `name`, is ignored with a warning, and the rest of the record is kept.
+
 ```json
 {
   "devices": [{ "id": "device:ap-1", "name": "AP", "mac": "00:11:22:33:44:55", "addresses": ["192.168.50.20"], "role": "access-point" }],
