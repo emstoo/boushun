@@ -355,12 +355,54 @@ test("[INV-04, EXT-06] a device that only an earlier export contained disappears
   const named = snapshot("1", "deep", { devices: [{ ...device("ap", null, 11), name: "AP Lobby", role: "access-point", source: "controller-export" }] });
   const laptop = { ...device("laptop", 21, 11), name: null };
   assert.deepEqual(composeCurrentSnapshot([named, withUnresolved(snapshot("2", "passive", { devices: [laptop] }))]).devices.map((item) => [item.name, item.role]), [[null, undefined]]);
-  // The same MAC address is the same device, so links of the deep scan follow it.
+  // The same MAC address is the same device, so the name stays.
+  const sameMac = snapshot("1", "deep", { devices: [{ ...onlyExported, name: "AP Lobby" }] });
+  assert.deepEqual(composeCurrentSnapshot([sameMac, withUnresolved(snapshot("2", "passive", { devices: [{ ...device("local", 11, 12), name: null }] }))]).devices.map((item) => item.name), ["AP Lobby"]);
+  // A link does not lead to a device whose address another one has now.
+  assert.deepEqual(linkSummary([answered, withUnresolved(snapshot("2", "passive", { devices: [device("laptop", 21, 11)] }), linkToAp)]), []);
+  // Links of the deep scan follow it too.
   const snmpLink = { ...deep, explicitLinks: [uplink("switch", "ap", { id: "link:lldp", label: "x" })] };
   assert.deepEqual(linkSummary([snmpLink, withUnresolved(snapshot("2", "passive", { devices: [device("local", 11, 12)] }))]), [["x", "device:switch", "device:local"]]);
   // Scans of earlier releases and scans that read the export still contain it.
   assert.ok(ids(deep, snapshot("2", "passive", { devices: [] })).includes("device:ap"));
   assert.ok(ids(deep, withUnresolved(snapshot("2", "passive", { devices: [onlyExported] })), snapshot("3", "local", { devices: [device("self", "01", 1)] })).includes("device:ap"));
+});
+
+test("[INV-04, EXT-06] an unresolved link does not use an older device of another export with the same id", () => {
+  const sw = device("switch", 10, 10);
+  // The first scan is the last deep one, so the current state contains only its device.
+  const scans = (secondFile, ...addresses) => [["1", "deep", FILE, device("ap", null, 20)], ["2", "passive", secondFile, device("ap", ...addresses)]].map(([id, profile, source, item]) => snapshot(id, profile, {
+    evidence: [{ id: `evidence:${id}`, type: "controller-export", source }],
+    devices: [sw, { ...item, source: "controller-export", sourceKinds: ["snmpv3"], evidenceIds: [`evidence:${id}`] }],
+  }));
+  const links = (history) => linkSummary([...history, withUnresolved(snapshot("3", "passive", { devices: [sw] }), [uplink("switch", "ap", { label: "x" })])]);
+  for (const mac of [21, null]) {
+    assert.deepEqual(links(scans("/exports/b.json", mac, 21)), []);
+    // The same file or address can mean the same device.
+    for (const same of [scans(FILE, mac, 21), scans("/exports/b.json", mac, 20)]) assert.deepEqual(links(same), [["x", "device:switch", "device:ap"]]);
+    // An export only described the first device, which local collection found.
+    const [first, last] = scans("/exports/b.json", mac, 21);
+    const local = { ...first, devices: [sw, { ...first.devices[1], source: "neighbor-cache" }] };
+    assert.deepEqual(links([local, last]), [["x", "device:switch", "device:ap"]]);
+  }
+});
+
+test("[INV-04, EXT-06, EXT-14] a device of an earlier export stays if SNMP found it", () => {
+  const ap = { ...device("ap", 11, 11), source: "controller-export" };
+  const evidence = [{ id: "evidence:export", type: "controller-export", source: FILE }, { id: "evidence:snmp", type: "snmpv3" }];
+  const ids = (evidenceId) => {
+    const deep = snapshot("1", "deep", { devices: [device("switch", 10, 10), ap], evidence, explicitLinks: [uplink("switch", "ap", { id: "link:1", label: "x", evidenceIds: [evidenceId] })] });
+    const current = composeCurrentSnapshot([deep, withUnresolved(snapshot("2", "passive", { devices: [device("switch", 10, 10)] }))]);
+    return [current.devices.map((item) => item.id), current.explicitLinks.map((item) => item.label)];
+  };
+  assert.deepEqual(ids("evidence:snmp"), [["device:switch", "device:ap"], ["x"]]);
+  // A link of the export itself does not show that the device exists.
+  assert.deepEqual(ids("evidence:export"), [["device:switch"], []]);
+  // A response from its address does not confirm another exported device.
+  const scan = { method: "icmp-echo", cidr: "192.168.50.0/24", probes: [{ address: "192.168.50.11", result: "response", observedAt: "2026-08-22T00:01:00.000Z", evidenceId: "evidence:1" }] };
+  const alias = { ...device("alias", null, 11), source: "controller-export" };
+  const answered = snapshot("1", "deep", { devices: [ap, alias], evidence, scan, explicitLinks: [uplink("switch", "ap", { id: "link:1", label: "x", evidenceIds: ["evidence:snmp"] })] });
+  assert.deepEqual(composeCurrentSnapshot([answered, withUnresolved(snapshot("2", "passive", { devices: [] }))]).devices.map((item) => item.id), ["device:ap"]);
 });
 
 test("[INV-04, EXT-06] an unresolved link can use a device that only a response showed", () => {
@@ -391,7 +433,7 @@ test("[INV-04, EXT-06] records of an earlier scan with the same id do not hide w
   const exported = (item, extra) => ({ ...item, source: "controller-export", ...extra });
   const current = [device("switch", 10, 10), device("now", 30, 21)];
   // One export knew the MAC address and SNMP found it, the other one knew only the IP address.
-  const records = [exported(device("ap", null, 20)), exported(device("ap", 30, 20), { sourceKinds: ["snmpv3"] })];
+  const records = [exported(device("ap", null, 20)), exported(device("ap", 30, 20))];
   for (const devices of [records, records.toReversed()]) {
     const deep = snapshot("1", "deep", { devices: [device("switch", 10, 10), ...devices], explicitLinks: [uplink("switch", "ap", { id: "link:fdb", label: "fdb" })] });
     assert.deepEqual(linkSummary([deep, withUnresolved(snapshot("2", "passive", { devices: current }))]), [["fdb", "device:switch", "device:now"]]);
@@ -407,9 +449,9 @@ test("[INV-04, EXT-06] records of an earlier scan with the same id do not hide w
   assert.deepEqual([target([...different, device("ap", 30, 20)]), target([...different, device("ap", null, 20)])], [[], []]);
   const once = snapshot("0", "deep", { devices: [device("switch", 10, 10), device("ap", 30, 20)] });
   assert.deepEqual(linkSummary([once, snapshot("1", "passive", { devices: different }), withUnresolved(snapshot("2", "passive", { devices: current }), [uplink("switch", "ap", { label: "x" })])]), []);
-  // If the device is gone, its links do not lead to another one with the id. These releases did not mark devices that SNMP found.
-  const unmarked = snapshot("1", "deep", { devices: [device("switch", 10, 10), exported(device("ap", 30, 20))], explicitLinks: [uplink("switch", "ap", { id: "link:fdb", label: "fdb" })] });
-  assert.deepEqual(linkSummary([unmarked, withUnresolved(snapshot("2", "passive", { devices: [device("switch", 10, 10), device("ap", 40, 22)] }))]), []);
+  // A link of the deep scan does not lead to another device that has the id now.
+  const reused = snapshot("1", "deep", { devices: [device("switch", 10, 10), exported(device("ap", 30, 20))], explicitLinks: [uplink("switch", "ap", { id: "link:fdb", label: "fdb" })] });
+  assert.deepEqual(linkSummary([reused, withUnresolved(snapshot("2", "passive", { devices: [device("switch", 10, 10), device("ap", 40, 22)] }))]), [["fdb", "device:switch", "device:mac:02:00:00:00:00:30"]]);
   // A later scan with only one of them decides.
   const twice = snapshot("0", "deep", { devices: [device("switch", 10, 10), ...different] });
   assert.deepEqual(linkSummary([twice, snapshot("1", "passive", { devices: [device("ap", 30, 20)] }), withUnresolved(snapshot("2", "passive", { devices: current }), [uplink("switch", "ap", { label: "x" })])]), [["x", "device:switch", "device:now"]]);
