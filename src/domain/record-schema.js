@@ -9,13 +9,15 @@
  */
 
 // Fields that must be text for sorting, searching, or percent-encoding, but that
-// controller exports and JSON lease files may supply as numbers.
+// controller exports and JSON lease files may supply as numbers or booleans.
 const TEXT_FIELDS = {
   devices: ["id", "name", "interface", "addresses", "evidenceIds"],
   links: ["id", "source", "target", "layer", "evidenceIds"],
   services: ["id", "name", "namespace", "kind", "addresses", "evidenceIds"],
   leases: ["address", "hostname"],
 };
+// Fields that connect records, so every value must stay distinct.
+const REFERENCE_FIELDS = ["id", "source", "target"];
 
 const string = (value, location) => {
   if (typeof value !== "string") throw invalid(location, "a string");
@@ -241,7 +243,8 @@ const LIST_FIELDS = {
 export function controllerFieldValue(kind, field, value) {
   if (value === null) return { value, ignored: false };
   const check = CONTROLLER_FIELDS[kind][field];
-  let usable = TEXT_FIELDS[kind].includes(field) ? numbersToText(value) : value;
+  let usable = currentValue(kind, field, value);
+  if (usable === null) return { value: undefined, ignored: true };
   if (check.checkItem && Array.isArray(usable)) usable = usable.filter((item) => passes(check.checkItem, item));
   if (!passes(check, usable)) return { value: undefined, ignored: true };
   const ignored = Array.isArray(value) && usable.length < value.length;
@@ -250,16 +253,15 @@ export function controllerFieldValue(kind, field, value) {
   return { value: usable, ignored };
 }
 
-/** Returns a value from a lease file as text, or null when it is neither text nor a number. */
+/** Returns a value from a lease file as text, or null when it has no text form. */
 export function leaseText(value) {
-  const converted = numbersToText(value);
+  const converted = currentValue("leases", "hostname", value);
   return typeof converted === "string" ? converted : null;
 }
 
 /**
  * Adapts a snapshot from a release that stored controller and lease values
- * unchanged. Numeric names and ids become text. A false name or id and a null
- * list item mean that there is no value. Unusable ports are removed.
+ * unchanged. Unusable ports are removed, and currentValue() converts the rest.
  */
 export function withCurrentTypes(snapshot) {
   if (!isRecord(snapshot)) return snapshot;
@@ -284,12 +286,8 @@ function convertList(owner, key, convert) {
 function recordWithCurrentTypes(kind, item) {
   if (!isRecord(item)) return item;
   const result = { ...item };
-  for (const field of TEXT_FIELDS[kind]) {
-    if (item[field] === false) result[field] = null;
-    else if (item[field] !== undefined) result[field] = numbersToText(item[field]);
-  }
-  for (const field of LIST_FIELDS[kind]) {
-    if (Array.isArray(result[field])) result[field] = result[field].filter((value) => value !== null && value !== false);
+  for (const field of [...TEXT_FIELDS[kind], ...LIST_FIELDS[kind]]) {
+    if (item[field] !== undefined) result[field] = currentValue(kind, field, item[field]);
   }
   return result;
 }
@@ -298,9 +296,24 @@ function withUsablePorts(service) {
   return Array.isArray(service?.ports) ? { ...service, ports: service.ports.filter((item) => passes(port, item)) } : service;
 }
 
-function numbersToText(value) {
-  const convert = (item) => (Number.isFinite(item) ? String(item) : item);
-  return Array.isArray(value) ? value.map(convert) : convert(value);
+/**
+ * Converts numbers and booleans in text fields to text. A false name, unlike a
+ * false id, a null or false list item, and an empty string instead of a list
+ * mean that there is no value.
+ */
+function currentValue(kind, field, value) {
+  const isText = TEXT_FIELDS[kind].includes(field);
+  if (LIST_FIELDS[kind].includes(field)) {
+    if (!Array.isArray(value)) return value === "" ? null : value;
+    const items = value.filter((item) => item !== null && item !== false);
+    return isText ? items.map(asText) : items;
+  }
+  if (!isText) return value;
+  return value === false && !REFERENCE_FIELDS.includes(field) ? null : asText(value);
+}
+
+function asText(value) {
+  return Number.isFinite(value) || typeof value === "boolean" ? String(value) : value;
 }
 
 function passes(check, value) {

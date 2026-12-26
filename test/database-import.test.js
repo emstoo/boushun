@@ -190,25 +190,40 @@ test("[DB-06] values that earlier releases stored and displayed stay importable"
   const [router, self] = base.devices;
   const snapshot = {
     ...base,
-    devices: [{ ...router, name: false, addresses: ["192.168.50.101"], evidenceIds: ["evidence:demo:router", null] }, self],
-    explicitLinks: [],
+    devices: [
+      { ...router, name: false, addresses: ["192.168.50.101"], evidenceIds: ["evidence:demo:router", null, false] },
+      self,
+      { id: false, name: "AP", addresses: ["192.168.50.77"], evidenceIds: [] },
+      { id: "device:true", name: true, mac: "02:00:00:00:00:78", addresses: ["192.168.50.78"], evidenceIds: [] },
+    ],
+    explicitLinks: [
+      { id: false, source: self.id, target: false, layer: "l2", relation: "uplink", evidenceIds: [null, false] },
+      { id: null, source: self.id, target: "device:true", layer: false, relation: "uplink", evidenceIds: [] },
+    ],
     kubernetes: null,
     discovery: { dhcp: [{ address: "192.168.50.101", hostname: "laptop", evidenceIds: [] }, { address: "192.168.50.9", hostname: false, evidenceIds: [] }] },
     controller: { services: [
-      { id: "service:a", name: "cam\ud83d", namespace: "n\ud83d", addresses: ["192.168.50.50", null], clusterAddresses: [null] },
+      { id: "service:a", name: "cam\ud83d", namespace: "n\ud83d", addresses: ["192.168.50.50", null, false], clusterAddresses: [null, false] },
+      { id: "service:true", name: true, namespace: true, kind: "kubernetes-loadbalancer", addresses: ["192.168.50.51"], clusterAddresses: "" },
       { name: "cam\ud83d", addresses: [] },
     ] },
   };
   const imported = await post(`${baseUrl}/api/database/import`, { database: { version: 2, snapshots: [snapshot] }, confirmation: "IMPORT" });
   assert.equal(imported.status, 200, await imported.text());
   const [stored] = (await store.read()).snapshots;
-  assert.deepEqual(stored.controller.services[0].addresses, ["192.168.50.50"]);
+  const [service] = stored.controller.services;
+  assert.deepEqual([service.namespace, service.addresses, service.clusterAddresses], ["n\ud83d", ["192.168.50.50"], []]);
+  assert.equal(stored.discovery.dhcp[1].hostname, null);
+  assert.deepEqual(stored.explicitLinks.map(({ evidenceIds }) => evidenceIds), [[], []]);
   const response = await fetch(`${baseUrl}/api/state`);
   assert.equal(response.status, 200);
   const { inventory } = await response.json();
   // A stored false means that the name is unknown, so the lease still supplies it.
   assert.equal(inventory.devices.find((device) => device.id === router.id).name, "laptop");
-  assert.equal(inventory.services.filter((service) => service.name === "cam\ud83d").length, 2);
+  assert.deepEqual(["false", "device:true"].map((id) => inventory.devices.find((device) => device.id === id)?.name), ["AP", "true"]);
+  assert.deepEqual(inventory.links.map(({ target }) => target), ["false", "device:true"]);
+  assert.equal(inventory.services.filter(({ name }) => name === "cam\ud83d").length, 2);
+  assert.equal(inventory.services.find(({ id }) => id === "service:true").name, "true");
 });
 
 test("[DB-05] a device with a stored numeric id stays the same device after the next collection", async (t) => {
