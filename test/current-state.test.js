@@ -145,6 +145,7 @@ test("[INV-03] repeated identity observations merge evidence, sources, addresses
   assert.deepEqual(device.addresses, ["192.168.50.42", "192.168.50.43"]);
   assert.deepEqual(device.evidenceIds.sort(), ["evidence:cache", "evidence:response"]);
   assert.deepEqual(device.sourceKinds.sort(), ["icmp-echo", "neighbor-cache"]);
+  assert.ok(current.devices.every((item) => typeof item.retrievedAt === "string"));
   assert.equal(device.identityConfidence, "verified");
   assert.equal(device.name, "observed.test");
 });
@@ -385,6 +386,27 @@ test("[INV-04, EXT-06] an unresolved link does not use an older device of anothe
     const local = { ...first, devices: [sw, { ...first.devices[1], source: "neighbor-cache" }] };
     assert.deepEqual(links([local, last]), [["x", "device:switch", "device:ap"]]);
   }
+});
+
+test("[INV-04, EXT-06] an unresolved link does not use a device whose response came from an address that has moved", () => {
+  const sw = device("switch", 10, 10);
+  const evidence = [{ id: "evidence:snmp", type: "snmpv3" }];
+  const probes = [{ address: "192.168.50.20", result: "response", observedAt: "2026-08-22T00:01:00.000Z", evidenceId: "evidence:1" }];
+  const answered = (last) => snapshot("1", "standard", { devices: [{ ...device("ap", last, 20), source: "controller-export" }], scan: { method: "icmp-echo", cidr: "192.168.50.0/24", probes } });
+  const links = (before, ...devices) => linkSummary([...before, withUnresolved(snapshot("2", "passive", { devices: [sw, ...devices] }), [uplink("switch", "ap", { label: "x" })])]).filter(([label]) => label === "x");
+  const laptop = device("laptop", 99, 20);
+  // Only the earlier export said that the id means this device.
+  assert.deepEqual(links([answered(11)], laptop, device("local", 11, 30)), []);
+  // The same applies to a scan without a response, which the current state does not contain.
+  const unanswered = { ...answered(11), profile: "passive", scan: null };
+  assert.deepEqual(links([unanswered, snapshot("1", "deep", { devices: [] })], device("local", 11, 30)), []);
+  // The address did not move if it still belongs to the same device.
+  assert.deepEqual(links([answered(11)], device("local", 11, 20)), [["x", "device:switch", "device:local"]]);
+  // The device that SNMP found is still the last one that is certain.
+  const deep = snapshot("0", "deep", { evidence, devices: [sw, { ...device("ap", 11, 11), source: "controller-export" }], explicitLinks: [uplink("switch", "ap", { id: "link:fdb", label: "fdb", evidenceIds: ["evidence:snmp"] })] });
+  assert.deepEqual(links([deep, answered(33)], laptop), [["x", "device:switch", "device:ap"]]);
+  // An older device that had the address before changes nothing.
+  assert.deepEqual(links([snapshot("0", "deep", { devices: [device("phone", 40, 20)] }), answered(11)]), [["x", "device:switch", "device:ap"]]);
 });
 
 test("[INV-04, EXT-06, EXT-14] a device of an earlier export stays if SNMP found it", () => {

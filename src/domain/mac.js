@@ -31,8 +31,13 @@ export function normalizeMacInput(value) {
 
 /** Returns the hexadecimal digits of an EUI-64 address, or null for other text and addresses that mean "unknown". */
 export function normalizeEui64(value) {
-  const digits = value.toLowerCase().replace(/^0x|[^0-9a-z]/g, "");
+  const digits = value.toLowerCase().replace(/[^0-9a-z]/g, "").replace(/^0x/, "");
   return /^[0-9a-f]{16}$/.test(digits) && !/^(?:0+|f+)$/.test(digits) ? digits : null;
+}
+
+/** Returns whether two devices have the same MAC address. */
+export function haveSameMac(left, right) {
+  return normalizeMac(left.mac) !== null && normalizeMac(left.mac) === normalizeMac(right.mac);
 }
 
 /** Returns whether two devices have MAC addresses that show they are not the same device. */

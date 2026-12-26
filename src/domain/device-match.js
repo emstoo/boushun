@@ -1,4 +1,4 @@
-import { haveDifferentMacs, normalizeMac } from "./mac.js";
+import { haveDifferentMacs, haveSameMac, normalizeMac } from "./mac.js";
 
 /** Returns whether two devices share an IP address and no MAC address shows that they differ. */
 export function sharesAddress(left, right) {
@@ -23,8 +23,7 @@ export function deviceByAddress(devices, wanted) {
  */
 export function isOtherDevice(left, right, inOtherFile) {
   if (haveDifferentMacs(left, right)) return true;
-  const sameMac = normalizeMac(left.mac) !== null && normalizeMac(left.mac) === normalizeMac(right.mac);
-  return inOtherFile && !sameMac && Boolean(left.addresses?.length && right.addresses?.length) && !sharesAddress(left, right);
+  return inOtherFile && !haveSameMac(left, right) && Boolean(left.addresses?.length && right.addresses?.length) && !sharesAddress(left, right);
 }
 
 /** Returns the id of a device that has none of its own or whose id another device uses. */

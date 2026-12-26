@@ -283,7 +283,7 @@ test("[EXT-06] the order of devices without a MAC and IP address does not change
   assert.deepEqual(await ids(...unknown.toReversed()), unknownIds);
   // The notation of the address does not matter.
   assert.equal((await ids(eui("door", "AB"))).door, (await ids(eui("door", "ab"))).door);
-  for (const mac of ["00-11-22-33-44-55-66-77", "0x0011223344556677"]) assert.equal((await ids(eui("door", 77, { mac }))).door, expected.door);
+  for (const mac of ["00-11-22-33-44-55-66-77", " 0x0011223344556677"]) assert.equal((await ids(eui("door", 77, { mac }))).door, expected.door);
   // A file can repeat an id. The address still tells the devices apart, whatever their order is.
   const [front, back] = [eui("door", 77, { name: "front" }), eui("door", 88, { name: "back" })];
   const repeated = await ids(front, back);
