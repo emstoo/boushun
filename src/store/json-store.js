@@ -63,15 +63,18 @@ export class JsonStore {
     };
   }
 
-  async previewDatabaseImport(input) {
+  // `verify` receives the normalized state and throws to reject the import.
+  async previewDatabaseImport(input, { verify = () => {} } = {}) {
     await this.writeQueue;
     const state = validateDatabaseImport(input, this.maxSnapshots);
+    verify(state);
     return summarizeDatabase(state);
   }
 
-  async importDatabase(input) {
+  async importDatabase(input, { verify = () => {} } = {}) {
     return this.#enqueue(async () => {
       const imported = validateDatabaseImport(input, this.maxSnapshots);
+      verify(imported);
       const current = await this.#readUnqueued();
       const backup = await this.#backup(current, "import");
       await this.#write(imported);

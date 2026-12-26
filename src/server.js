@@ -163,32 +163,11 @@ export async function createBoushunServer(options = {}) {
 
       if (request.method === "GET" && url.pathname === "/api/state") {
         const state = await store.read();
-        const rawSnapshot = composeCurrentSnapshot(state.snapshots);
-        const rawPrevious = composeCurrentSnapshot(state.snapshots.slice(0, -1));
-        const snapshot = projectSnapshot(rawSnapshot, state);
-        const previous = projectSnapshot(rawPrevious, state);
-        const topologies = buildTopologyViews(snapshot, state.overrides, state.settings);
         return json(response, 200, {
           databaseGeneration: requestGeneration,
-          snapshot,
-          inventory: snapshot?.inventory ?? null,
-          topology: topologies.logical,
-          topologies,
-          diff: diffSnapshots(previous, snapshot, state.overrides, state.settings),
-          layout: state.layout,
+          ...buildCurrentState(state),
           scanning: Boolean(scans.active()),
           activeScan: scans.active(),
-          overrides: { ...state.overrides, audit: state.overrides.audit.slice(-100) },
-          settings: state.settings,
-          interfaceControls: buildInterfaceControls(rawSnapshot, state.settings),
-          sourceHealth: buildSourceHealth(rawSnapshot, state.snapshots),
-          presence: buildPresence(state),
-          tcpServicePresets: tcpServicePresets(rawSnapshot),
-          tcpServiceObservation: buildTcpServiceObservation(state, snapshot),
-          udpServicePresets: udpServicePresets(),
-          udpServiceObservation: buildUdpServiceObservation(state, snapshot),
-          serviceSchedules: state.settings.serviceSchedules,
-          notifications: state.notifications.slice().reverse(),
           demo: config.demo,
         });
       }
@@ -362,7 +341,7 @@ export async function createBoushunServer(options = {}) {
 
       if (request.method === "POST" && url.pathname === "/api/database/import/preview") {
         const body = await readJsonBody(request, MAX_DATABASE_IMPORT_BYTES);
-        return json(response, 200, { summary: await store.previewDatabaseImport(body.database ?? body) });
+        return json(response, 200, { summary: await store.previewDatabaseImport(body.database ?? body, { verify: assertProjectable }) });
       }
 
       if (request.method === "POST" && url.pathname === "/api/database/import") {
@@ -371,7 +350,7 @@ export async function createBoushunServer(options = {}) {
         if (scans.active() || databaseMutationActive) return json(response, 409, { error: "Wait for the active scan or database operation to finish", job: scans.active() });
         databaseMutationActive = true;
         try {
-          const result = await store.importDatabase(body.database);
+          const result = await store.importDatabase(body.database, { verify: assertProjectable });
           databaseGeneration += 1;
           return json(response, 200, result);
         } finally {
@@ -776,6 +755,49 @@ function decodePathSegment(segment) {
     return decodeURIComponent(segment);
   } catch {
     throw requestError("The request path is not valid percent-encoded text");
+  }
+}
+
+function buildCurrentState(state) {
+  const rawSnapshot = composeCurrentSnapshot(state.snapshots);
+  const rawPrevious = composeCurrentSnapshot(state.snapshots.slice(0, -1));
+  const snapshot = projectSnapshot(rawSnapshot, state);
+  const previous = projectSnapshot(rawPrevious, state);
+  const topologies = buildTopologyViews(snapshot, state.overrides, state.settings);
+  return {
+    snapshot,
+    inventory: snapshot?.inventory ?? null,
+    topology: topologies.logical,
+    topologies,
+    diff: diffSnapshots(previous, snapshot, state.overrides, state.settings),
+    layout: state.layout,
+    overrides: { ...state.overrides, audit: state.overrides.audit.slice(-100) },
+    settings: state.settings,
+    interfaceControls: buildInterfaceControls(rawSnapshot, state.settings),
+    sourceHealth: buildSourceHealth(rawSnapshot, state.snapshots),
+    presence: buildPresence(state),
+    tcpServicePresets: tcpServicePresets(rawSnapshot),
+    tcpServiceObservation: buildTcpServiceObservation(state, snapshot),
+    udpServicePresets: udpServicePresets(),
+    udpServiceObservation: buildUdpServiceObservation(state, snapshot),
+    serviceSchedules: state.settings.serviceSchedules,
+    notifications: state.notifications.slice().reverse(),
+  };
+}
+
+// Runs the read model itself, so an accepted import cannot break the state API.
+function assertProjectable(state) {
+  for (const snapshot of state.snapshots) {
+    try {
+      buildTopologyViews(projectSnapshot(snapshot, state), state.overrides, state.settings);
+    } catch {
+      throw requestError(`Snapshot ${snapshot.id} contains records that cannot be displayed`);
+    }
+  }
+  try {
+    buildCurrentState(state);
+  } catch {
+    throw requestError("The database contains records that cannot be displayed together");
   }
 }
 
