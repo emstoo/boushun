@@ -37,6 +37,18 @@ test("[API-04, DB-09] malformed and oversized bodies are rejected without changi
   assert.equal(malformed.status, 400);
   assert.match((await malformed.json()).error, /valid JSON/);
 
+  for (const pathname of ["/api/scan", "/api/database/import/preview", "/api/database/import", "/api/schedules"]) {
+    for (const body of ["null", "5", "[]"]) {
+      const response = await fetch(`${baseUrl}${pathname}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+      });
+      assert.equal(response.status, 400, `${pathname} ${body}`);
+      assert.match((await response.json()).error, /JSON object/);
+    }
+  }
+
   const normalOversize = await fetch(`${baseUrl}/api/scan`, {
     method: "POST",
     headers: { "content-type": "application/json" },

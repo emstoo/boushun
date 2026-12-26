@@ -656,13 +656,16 @@ async function readJsonRequestBody(request, maxBytes = 64 * 1024) {
     }
     chunks.push(chunk);
   }
+  let body = {};
   try {
-    return chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+    if (chunks.length) body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
   } catch {
     const error = new Error("Request body is not valid JSON");
     error.code = "BAD_JSON";
     throw error;
   }
+  if (body === null || typeof body !== "object" || Array.isArray(body)) throw requestError("Request body must be a JSON object");
+  return body;
 }
 
 function conflictError(message) {
