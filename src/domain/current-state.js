@@ -42,7 +42,7 @@ export function composeCurrentSnapshot(snapshots = []) {
 
   // Newer scans come first, so that they decide which device an address belongs to.
   const newestFirst = [icmp, deep, ...respondingSnapshots].filter(Boolean).sort((left, right) => history.indexOf(right) - history.indexOf(left));
-  const { devices, currentIds } = mergeDevices(uniqueSnapshots([base, facts, ...newestFirst]));
+  const { devices, currentIds } = mergeDevices([...new Set([base, facts, ...newestFirst].filter(Boolean))]);
   const discovery = {
     ...(base.discovery ?? {}),
     dhcp: facts?.discovery?.dhcp ?? [],

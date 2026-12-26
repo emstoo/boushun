@@ -311,6 +311,13 @@ test("[INV-04, EXT-06] devices of two exports with the same id stay separate bet
   assert.deepEqual(summary(device("1", null, 50), from("a", device("1", null, 40))), [["device:1", 2]]);
 });
 
+test("[INV-04] scans with the same id are combined like other scans, and the newest one stays the base", () => {
+  const deep = snapshot("1", "deep", { devices: [device("switch", 10, 10), { ...device("ap", 11, 11), name: "old" }], explicitLinks: [uplink("switch", "ap", { id: "link:lldp", label: "x" })] });
+  const passive = snapshot("1", "passive", { devices: [{ ...device("ap", 11, 11), name: "new" }] });
+  assert.deepEqual(linkSummary([deep, passive]), [["x", "device:switch", "device:ap"]]);
+  assert.deepEqual(composeCurrentSnapshot([deep, passive]).devices.map((item) => [item.id, item.name ?? null]), [["device:ap", "new"], ["device:switch", null]]);
+});
+
 test("[INV-04] a device without a MAC address in the newest scan is not split by its earlier address", () => {
   const scan = { method: "icmp-echo", cidr: "192.168.50.0/24", responsiveCount: 1 };
   const current = composeCurrentSnapshot([
