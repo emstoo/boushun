@@ -60,6 +60,8 @@ test("[COL-06] dnsmasq, ISC and Kea lease formats are normalized", () => {
   const [numeric, unusable] = parseLeaseDocument('[{"address":"192.168.1.5","hostname":123},{"address":"192.168.1.6","hostname":{}},{"address":{}}]');
   assert.equal(numeric.hostname, "123");
   assert.equal(unusable.hostname, null);
+  const withoutValues = parseLeaseDocument('[{"address":false,"hostname":"ghost"},{"address":"192.168.1.7","hostname":false}]');
+  assert.deepEqual(withoutValues.map(({ address, hostname }) => [address, hostname]), [["192.168.1.7", null]]);
 });
 
 test("[COL-02] a failed local command preserves successful facts and reports degraded health safely", async () => {

@@ -184,6 +184,33 @@ test("[DB-06] an import removes unusable controller ports and keeps other values
   assert.deepEqual(stored.controller.services[0].ports, [{ port: 80, vendor: 1 }]);
 });
 
+test("[DB-06] values that earlier releases stored and displayed stay importable", async (t) => {
+  const { baseUrl, store } = await startServer(t);
+  const base = completeSnapshot("snapshot:earlier", 1);
+  const [router, self] = base.devices;
+  const snapshot = {
+    ...base,
+    devices: [{ ...router, name: false, addresses: ["192.168.50.101"], evidenceIds: ["evidence:demo:router", null] }, self],
+    explicitLinks: [],
+    kubernetes: null,
+    discovery: { dhcp: [{ address: "192.168.50.101", hostname: "laptop", evidenceIds: [] }, { address: "192.168.50.9", hostname: false, evidenceIds: [] }] },
+    controller: { services: [
+      { id: "service:a", name: "cam\ud83d", namespace: "n\ud83d", addresses: ["192.168.50.50", null], clusterAddresses: [null] },
+      { name: "cam\ud83d", addresses: [] },
+    ] },
+  };
+  const imported = await post(`${baseUrl}/api/database/import`, { database: { version: 2, snapshots: [snapshot] }, confirmation: "IMPORT" });
+  assert.equal(imported.status, 200, await imported.text());
+  const [stored] = (await store.read()).snapshots;
+  assert.deepEqual(stored.controller.services[0].addresses, ["192.168.50.50"]);
+  const response = await fetch(`${baseUrl}/api/state`);
+  assert.equal(response.status, 200);
+  const { inventory } = await response.json();
+  // A stored false means that the name is unknown, so the lease still supplies it.
+  assert.equal(inventory.devices.find((device) => device.id === router.id).name, "laptop");
+  assert.equal(inventory.services.filter((service) => service.name === "cam\ud83d").length, 2);
+});
+
 test("[DB-05] a device with a stored numeric id stays the same device after the next collection", async (t) => {
   const { baseUrl, store } = await startServer(t);
   const base = completeSnapshot("snapshot:numeric", 1);

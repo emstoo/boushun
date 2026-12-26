@@ -41,9 +41,12 @@ const date = (value, location) => {
   if (typeof value !== "string" || !Number.isFinite(Date.parse(value))) throw invalid(location, "a date string");
 };
 
-const list = (check) => (value, location) => {
-  if (!Array.isArray(value)) throw invalid(location, "an array");
-  value.forEach((item, index) => check(item, `${location}[${index}]`));
+const list = (checkItem) => {
+  const check = (value, location) => {
+    if (!Array.isArray(value)) throw invalid(location, "an array");
+    value.forEach((item, index) => checkItem(item, `${location}[${index}]`));
+  };
+  return Object.assign(check, { checkItem });
 };
 
 const record = (required, optional = {}) => (value, location) => {
@@ -150,8 +153,8 @@ const port = record({}, portFields);
 
 const serviceFields = {
   id: identifier,
-  name: identifier,
-  namespace: identifier,
+  name: string,
+  namespace: string,
   kind: string,
   addresses: list(identifier),
   clusterAddresses: list(text),
@@ -229,17 +232,22 @@ const settings = record({}, {
 const notifications = list(record({}, { address: text, port: text }));
 
 const CONTROLLER_FIELDS = { devices: deviceFields, links: linkFields, services: serviceFields };
+const LIST_FIELDS = {
+  ...Object.fromEntries(Object.entries(CONTROLLER_FIELDS).map(([kind, fields]) => [kind, Object.keys(fields).filter((field) => fields[field].checkItem)])),
+  leases: [],
+};
 
 /** Returns the usable part of a controller export field and whether anything unusable was left out. */
 export function controllerFieldValue(kind, field, value) {
   if (value === null) return { value, ignored: false };
+  const check = CONTROLLER_FIELDS[kind][field];
   let usable = TEXT_FIELDS[kind].includes(field) ? numbersToText(value) : value;
-  if (field === "ports" && Array.isArray(value)) {
-    // Bridge data may hold credentials, so only the known port fields are stored.
-    usable = value.filter(isUsablePort).map((port) => Object.fromEntries(Object.entries(port).filter(([key]) => Object.hasOwn(portFields, key))));
-  }
-  if (!passes(CONTROLLER_FIELDS[kind][field], usable)) return { value: undefined, ignored: true };
-  return { value: usable, ignored: field === "ports" && usable.length < value.length };
+  if (check.checkItem && Array.isArray(usable)) usable = usable.filter((item) => passes(check.checkItem, item));
+  if (!passes(check, usable)) return { value: undefined, ignored: true };
+  const ignored = Array.isArray(value) && usable.length < value.length;
+  // Bridge data may hold credentials, so only the known port fields are stored.
+  if (field === "ports") usable = usable.map((item) => Object.fromEntries(Object.entries(item).filter(([key]) => Object.hasOwn(portFields, key))));
+  return { value: usable, ignored };
 }
 
 /** Returns a value from a lease file as text, or null when it is neither text nor a number. */
@@ -250,20 +258,21 @@ export function leaseText(value) {
 
 /**
  * Adapts a snapshot from a release that stored controller and lease values
- * unchanged: numeric names and ids become text, and unusable ports are removed.
+ * unchanged. Numeric names and ids become text. A false name or id and a null
+ * list item mean that there is no value. Unusable ports are removed.
  */
 export function withCurrentTypes(snapshot) {
   if (!isRecord(snapshot)) return snapshot;
   const result = { ...snapshot };
-  convertList(result, "devices", (item) => recordWithText("devices", item));
-  convertList(result, "explicitLinks", (item) => recordWithText("links", item));
+  convertList(result, "devices", (item) => recordWithCurrentTypes("devices", item));
+  convertList(result, "explicitLinks", (item) => recordWithCurrentTypes("links", item));
   if (isRecord(snapshot.controller)) {
     result.controller = { ...snapshot.controller };
-    convertList(result.controller, "services", (item) => withUsablePorts(recordWithText("services", item)));
+    convertList(result.controller, "services", (item) => withUsablePorts(recordWithCurrentTypes("services", item)));
   }
   if (isRecord(snapshot.discovery)) {
     result.discovery = { ...snapshot.discovery };
-    convertList(result.discovery, "dhcp", (item) => recordWithText("leases", item));
+    convertList(result.discovery, "dhcp", (item) => recordWithCurrentTypes("leases", item));
   }
   return result;
 }
@@ -272,27 +281,26 @@ function convertList(owner, key, convert) {
   if (Array.isArray(owner[key])) owner[key] = owner[key].map(convert);
 }
 
-function recordWithText(kind, item) {
+function recordWithCurrentTypes(kind, item) {
   if (!isRecord(item)) return item;
-  const numeric = TEXT_FIELDS[kind].filter((field) => [item[field]].flat().some(isNumberOrBoolean));
-  return numeric.length ? { ...item, ...Object.fromEntries(numeric.map((field) => [field, numbersToText(item[field])])) } : item;
+  const result = { ...item };
+  for (const field of TEXT_FIELDS[kind]) {
+    if (item[field] === false) result[field] = null;
+    else if (item[field] !== undefined) result[field] = numbersToText(item[field]);
+  }
+  for (const field of LIST_FIELDS[kind]) {
+    if (Array.isArray(result[field])) result[field] = result[field].filter((value) => value !== null && value !== false);
+  }
+  return result;
 }
 
 function withUsablePorts(service) {
-  return Array.isArray(service?.ports) ? { ...service, ports: service.ports.filter(isUsablePort) } : service;
-}
-
-function isUsablePort(value) {
-  return passes(port, value);
+  return Array.isArray(service?.ports) ? { ...service, ports: service.ports.filter((item) => passes(port, item)) } : service;
 }
 
 function numbersToText(value) {
-  const convert = (item) => (isNumberOrBoolean(item) ? String(item) : item);
+  const convert = (item) => (Number.isFinite(item) ? String(item) : item);
   return Array.isArray(value) ? value.map(convert) : convert(value);
-}
-
-function isNumberOrBoolean(value) {
-  return Number.isFinite(value) || typeof value === "boolean";
 }
 
 function passes(check, value) {

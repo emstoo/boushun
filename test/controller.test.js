@@ -76,3 +76,23 @@ test("[EXT-06, EXT-07] controller fields are stored as text or ignored when no r
     `Controller export ${exportPath}: ignored invalid services ports values`,
   ]);
 });
+
+test("[EXT-06, EXT-07] a controller value of false is not a name, and one unusable list item does not discard the list", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "boushun-controller-lists-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const exportPath = path.join(directory, "lists.json");
+  await writeFile(exportPath, JSON.stringify({
+    devices: [{ id: "device:a", name: false, addresses: ["192.168.50.7", null] }],
+    services: [{ id: "service:a", name: "cam\ud83d", addresses: ["192.168.50.7", null], clusterAddresses: [null] }],
+  }));
+
+  const result = await collectControllerSnapshots([exportPath], "2026-08-31T00:00:00.000Z");
+  const [device] = result.devices;
+  assert.equal(Object.hasOwn(device, "name"), false);
+  assert.deepEqual(device.addresses, ["192.168.50.7"]);
+  const [service] = result.services;
+  assert.equal(service.name, "cam\ud83d");
+  assert.deepEqual([service.addresses, service.clusterAddresses], [["192.168.50.7"], []]);
+  assert.deepEqual(result.warnings, ["devices name", "devices addresses", "services addresses", "services clusterAddresses"]
+    .map((field) => `Controller export ${exportPath}: ignored invalid ${field} values`));
+});

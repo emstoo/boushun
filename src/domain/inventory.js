@@ -555,7 +555,8 @@ function findNetwork(address, networks) {
 }
 
 function safeId(value) {
-  return encodeURIComponent(String(value ?? "unknown")).replace(/%/g, "_");
+  // A name can end in half of a surrogate pair, which cannot be encoded.
+  return encodeURIComponent(String(value ?? "unknown").toWellFormed()).replace(/%/g, "_");
 }
 
 function unique(values) {
