@@ -235,3 +235,64 @@ test("[INV-19, OBS-06] local refresh retains DNS and DHCP data with their source
   }
   assert.deepEqual(history, original);
 });
+
+test("[INV-04, EXT-06] a newer controller link replaces the one from the last deep scan", () => {
+  const exported = (evidenceId, file = "/exports/a.json") => ({ id: evidenceId, type: "controller-export", source: file, observedAt: "2026-08-22T00:00:00.000Z" });
+  const link = (id, evidenceId, extra) => ({ id, source: "device:switch", target: "device:ap", layer: "l2", relation: "controller-uplink", evidenceIds: [evidenceId], ...extra });
+  const devices = ["switch", "ap", "camera"].map((name, index) => ({ id: `device:${name}`, mac: `02:00:00:00:00:1${index}`, addresses: [`192.168.50.1${index}`] }));
+  const deep = snapshot("1", "deep", {
+    devices,
+    evidence: [exported("evidence:old"), exported("evidence:other-file", "/exports/b.json"), { id: "evidence:snmp", type: "snmp-topology", source: "snmpv3" }],
+    explicitLinks: [
+      // Earlier releases derived this id from the whole export, so it differs in every snapshot.
+      link("link:controller:1111111111111111:0", "evidence:old"),
+      link("link:other-target", "evidence:old", { target: "device:camera" }),
+      link("link:other-file", "evidence:other-file"),
+      link("link:lldp", "evidence:snmp"),
+    ],
+  });
+  const passive = snapshot("2", "passive", {
+    devices,
+    evidence: [exported("evidence:new")],
+    explicitLinks: [link("link:controller:2222222222222222:0", "evidence:new")],
+  });
+  const local = snapshot("3", "local", { devices: [], explicitLinks: undefined });
+  const history = [deep, passive, local];
+  const original = structuredClone(history);
+
+  const expected = ["link:controller:2222222222222222:0", "link:other-target", "link:other-file", "link:lldp"];
+  assert.deepEqual(composeCurrentSnapshot([deep, passive]).explicitLinks.map((item) => item.id), expected);
+  assert.deepEqual(composeCurrentSnapshot(history).explicitLinks.map((item) => item.id), expected);
+  assert.deepEqual(history, original);
+});
+
+test("[INV-04, EXT-14] a link from a deep scan is not moved to another device that now has the address", () => {
+  const device = (id, mac, address) => ({ id, mac, addresses: [address] });
+  const links = [{ id: "link:lldp", source: "device:switch", target: "device:phone" }];
+  const deep = snapshot("1", "deep", { explicitLinks: links, devices: [
+    device("device:switch", "02:00:00:00:00:10", "192.168.50.10"), device("device:phone", "02:00:00:00:00:20", "192.168.50.20"),
+  ] });
+  const passive = (mac) => snapshot("2", "passive", { devices: [
+    device("device:switch", "02:00:00:00:00:10", "192.168.50.10"), device("device:current", mac, "192.168.50.20"),
+  ] });
+
+  const target = (mac) => composeCurrentSnapshot([deep, passive(mac)]).explicitLinks[0].target;
+  assert.equal(target("02:00:00:00:00:30"), "device:phone");
+  assert.equal(target("02:00:00:00:00:20"), "device:current");
+  assert.equal(target(null), "device:current");
+});
+
+test("[INV-04, EXT-06] a moved controller link keeps only its newest endpoints, and combined devices get no link to themselves", () => {
+  const device = (name, last, address = last) => ({ id: `device:${name}`, mac: last && `02:00:00:00:00:${last}`, addresses: [`192.168.50.${address}`] });
+  const link = (id, source, target) => ({ id, source: `device:${source}`, target: `device:${target}` });
+  const deep = snapshot("1", "deep", {
+    devices: [device("switch", 10), device("ap", 11), device("camera", 12), device("camera-address", null, 13)],
+    explicitLinks: [link("link:uplink", "switch", "ap"), link("link:combined", "camera", "camera-address")],
+  });
+  const passive = snapshot("2", "passive", {
+    devices: [device("switch", 10), device("ap", 11), { ...device("camera", 12), addresses: ["192.168.50.12", "192.168.50.13"] }],
+    explicitLinks: [link("link:uplink", "camera", "ap")],
+  });
+
+  assert.deepEqual(composeCurrentSnapshot([deep, passive]).explicitLinks, [link("link:uplink", "camera", "ap")]);
+});

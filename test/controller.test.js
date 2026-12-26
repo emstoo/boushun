@@ -116,3 +116,24 @@ test("[EXT-07, EXT-08] a syntax error in a controller export never puts file con
     ]);
   }
 });
+
+test("[EXT-06] controller links without an id keep the same id when the export is regenerated", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "boushun-controller-link-ids-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const exportPath = path.join(directory, "links.json");
+  const link = { source: "device:switch-1", target: "device:ap-1", layer: "l2", relation: "controller-uplink" };
+  const collect = async (observedAt, links) => {
+    await writeFile(exportPath, JSON.stringify({ observedAt, devices: [{ id: "device:ap-1", name: observedAt }], links }));
+    return (await collectControllerSnapshots([exportPath], "2026-08-31T00:00:00.000Z")).links.map((item) => item.id);
+  };
+
+  const first = await collect("2026-08-30T00:00:00.000Z", [
+    { ...link, label: "port 8" }, { ...link, label: "port 9" }, { ...link, target: "device:ap-2" }, { ...link, id: "link:named" },
+  ]);
+  assert.equal(new Set(first).size, 4);
+  assert.equal(first[3], "link:named");
+  const second = await collect("2026-08-30T01:00:00.000Z", [
+    { ...link, target: "device:ap-2" }, { ...link, label: "port 8, 1 Gbps", confidence: "strong" }, { ...link, label: "port 9" },
+  ]);
+  assert.deepEqual(second, [first[2], first[0], first[1]]);
+});

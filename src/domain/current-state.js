@@ -1,3 +1,4 @@
+import { haveDifferentMacs } from "./mac.js";
 import { observationChecks, currentResponses } from "./observation.js";
 
 const BASE_SOURCE_IDS = new Set([
@@ -46,7 +47,7 @@ export function composeCurrentSnapshot(snapshots = []) {
   };
   const sources = composeSources({ base, facts, icmp, deep, tcp, udp });
   const evidence = uniqueById(selected.flatMap((snapshot) => snapshot.evidence ?? []));
-  const explicitLinks = uniqueById([...(base.explicitLinks ?? []), ...(deep?.explicitLinks ?? [])]);
+  const explicitLinks = composeLinks(devices, facts, deep);
   const warnings = [...new Set(selected.flatMap((snapshot) => snapshot.warnings ?? []))];
 
   return {
@@ -137,6 +138,51 @@ function composeSummary(summary, icmp, tcp, udp) {
       udpServiceUncertainCount: udp.udpServices.uncertainCount,
     } : {}),
   };
+}
+
+/**
+ * Adds the links of the last deep scan to those of the newest facts. Both scans
+ * read the controller exports, so a link that the facts contain again is taken
+ * from there. Other links stay, because a passive scan reads no SNMP data and
+ * can miss an endpoint.
+ */
+function composeLinks(devices, facts, deep) {
+  const links = currentLinks(devices, facts);
+  if (!deep || deep === facts) return links;
+  const ids = new Set(links.map((link) => link.id));
+  const connections = new Set(exportedConnections(facts, links).filter(Boolean));
+  const deepLinks = currentLinks(devices, deep);
+  const deepConnections = exportedConnections(deep, deepLinks);
+  return [...links, ...deepLinks.filter((link, index) => !ids.has(link.id) && !connections.has(deepConnections[index]))];
+}
+
+/** Returns the links of a snapshot with the ids that its devices have in the current state. */
+function currentLinks(devices, snapshot) {
+  if (!snapshot?.explicitLinks?.length) return [];
+  const currentIds = new Map((snapshot.devices ?? []).map((device) => {
+    const current = findMatchingDevice(devices, device);
+    // The address can belong to another device since the snapshot.
+    const moved = !current || (current.id !== device.id && haveDifferentMacs(current, device));
+    return [device.id, moved ? device.id : current.id];
+  }));
+  return uniqueById(snapshot.explicitLinks).flatMap((link) => {
+    const source = currentIds.get(link.source) ?? link.source;
+    const target = currentIds.get(link.target) ?? link.target;
+    return source === target && link.source !== link.target ? [] : [{ ...link, source, target }];
+  });
+}
+
+/**
+ * Identifies what each controller link connects. The result is null for other links.
+ * Links without an id got a new one with every changed export in v0.2.1 and
+ * earlier, so stored links cannot be compared by id alone.
+ */
+function exportedConnections(snapshot, links) {
+  const files = new Map((snapshot.evidence ?? []).filter((item) => item.type === "controller-export").map((item) => [item.id, item.source]));
+  return links.map((link) => {
+    const evidenceId = link.evidenceIds?.find((id) => files.has(id));
+    return evidenceId === undefined ? null : JSON.stringify([files.get(evidenceId), link.source, link.target, link.layer, link.relation]);
+  });
 }
 
 function mergeDevices(baseDevices, enrichmentDevices) {

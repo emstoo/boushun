@@ -1,6 +1,6 @@
 import path from "node:path";
 import { assertSafeScanCIDR, parseCIDR } from "../domain/ipv4.js";
-import { normalizeMac } from "../domain/mac.js";
+import { haveDifferentMacs, normalizeMac } from "../domain/mac.js";
 import { collectLinux } from "./linux.js";
 import { collectKubernetes } from "./kubernetes.js";
 import { collectDiscovery } from "./discovery.js";
@@ -144,9 +144,15 @@ function discoverySource(id, label, records, warnings) {
 function applyController(snapshot, controller) {
   const byMac = new Map(snapshot.devices.filter((item) => item.mac).map((item) => [item.mac, item]));
   const byAddress = new Map(snapshot.devices.flatMap((item) => item.addresses.map((address) => [address, item])));
+  const localIds = new Map();
   for (const input of controller.devices) {
     const existing = byMac.get(normalizeMac(input.mac)) ?? (input.addresses ?? []).map((address) => byAddress.get(address)).find(Boolean);
     if (existing) {
+      if ((input.id ?? null) !== null) {
+        // An address alone can belong to another device by now, and an id used for two devices is ambiguous.
+        const usable = !haveDifferentMacs(input, existing) && (!localIds.has(input.id) || localIds.get(input.id) === existing.id);
+        localIds.set(input.id, usable ? existing.id : null);
+      }
       existing.name = input.name || existing.name;
       existing.role = input.role || existing.role;
       existing.manufacturer = input.manufacturer || existing.manufacturer;
@@ -171,7 +177,13 @@ function applyController(snapshot, controller) {
   const deviceIds = new Set(snapshot.devices.map((device) => device.id));
   snapshot.explicitLinks = [
     ...(snapshot.explicitLinks ?? []),
-    ...controller.links.filter((link) => deviceIds.has(link.source) && deviceIds.has(link.target)),
+    ...controller.links.flatMap((link) => {
+      const [source, target] = [link.source, link.target].map((id) => deviceIds.has(id) ? id : localIds.get(id));
+      if (!deviceIds.has(source) || !deviceIds.has(target)) return [];
+      // Two exported devices can match the same local device.
+      if (source === target && link.source !== link.target) return [];
+      return [{ ...link, source, target }];
+    }),
   ];
   snapshot.controller = { services: controller.services };
   snapshot.evidence.push(...controller.evidence);

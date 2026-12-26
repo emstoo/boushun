@@ -75,6 +75,8 @@ An optional top-level `observedAt` ISO timestamp records when the bridge observe
 
 Names and ids are stored as text, so a numeric id such as `7` becomes `"7"`. A device name of `false` means that the name is unknown. A field whose value has an unusable type, such as an object in `name`, is ignored with a warning, and the rest of the record is kept. In a list, only the unusable items are ignored. Text instead of a list is used as its only item. Each entry of a service `ports` list is an object with `port` and the optional fields `protocol`, `name`, and `nodePort`; other fields of an entry are not stored.
 
+A link connects two devices by `id`. If local collection already found a device with the same MAC address or IP address, the exported device is combined with it and the link follows. The link is not stored if only the IP address matches and the MAC addresses differ, if one `id` in the exports belongs to different local devices, or if an endpoint is unknown. The optional link `id` keeps a link apart from others. Without it, links are identified by the file path, `source`, `target`, `layer`, and `relation`, so regenerating the file does not create a new link.
+
 If a file is not valid JSON, the warning names the file but never quotes its content.
 
 ```json

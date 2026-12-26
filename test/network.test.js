@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { collectNetwork } from "../src/collectors/network.js";
+import { composeCurrentSnapshot } from "../src/domain/current-state.js";
 
 const INTERFACES = [{
   ifindex: 2,
@@ -16,6 +20,13 @@ const ROUTES = [
   { dst: "192.168.44.0/30", dev: "eth0", scope: "link", prefsrc: "192.168.44.1" },
 ];
 const NEIGHBORS = [{ dst: "192.168.44.2", dev: "eth0", lladdr: "00:11:22:33:44:02", state: ["REACHABLE"] }];
+const PASSIVE = {
+  profile: "passive",
+  runner: fixtureRunner,
+  textReader: async () => "nameserver 192.168.44.2\n",
+  kubernetesCollector: emptyKubernetes,
+  ouiPath: "/nonexistent/boushun-oui.csv",
+};
 
 test("[COL-01, COL-12] network orchestration keeps active-only sources not-run for Passive collection", async () => {
   let discoveryCalls = 0;
@@ -78,6 +89,79 @@ test("[COL-11, EXT-06, EXT-14] Deep orchestration composes independent discovery
   assert.ok(snapshot.explicitLinks.some((link) => link.id === "link:controller"));
   assert.equal(snapshot.explicitLinks.some((link) => link.id === "link:missing"), false);
   assert.equal(snapshot.sources.find((source) => source.id === "snmpv3").status, "connected");
+});
+
+test("[EXT-06, EXT-14] controller links follow a device that local collection already found", async () => {
+  const known = "device:mac:00:11:22:33:44:02";
+  const link = (id, source, target) => ({ id, source, target, evidenceIds: ["evidence:controller"] });
+  const snapshot = await collectNetwork({
+    ...PASSIVE,
+    controllerCollector: async () => ({
+      devices: [
+        { id: "device:switch", mac: "02:00:00:00:00:10" },
+        { id: "device:by-mac", mac: "00:11:22:33:44:02" },
+        { id: "device:by-address", addresses: ["192.168.44.2"] },
+        { id: "device:other-mac", mac: "02:00:00:00:00:99", addresses: ["192.168.44.2"] },
+        { id: "device:ambiguous", mac: "00:11:22:33:44:02" },
+        { id: "device:ambiguous", addresses: ["192.168.44.1"] },
+        { id: "device:ambiguous", mac: "00:11:22:33:44:02" },
+        { name: "no id", mac: "00:11:22:33:44:02" },
+      ],
+      links: [
+        link("link:mac", "device:switch", "device:by-mac"),
+        link("link:address", "device:by-address", "device:self"),
+        link("link:local-id", "device:switch", known),
+        link("link:other-mac", "device:switch", "device:other-mac"),
+        link("link:ambiguous", "device:switch", "device:ambiguous"),
+        link("link:same-device", "device:by-mac", "device:by-address"),
+        link("link:missing", "device:switch", "device:missing"),
+        link("link:no-target", "device:switch", undefined),
+      ],
+      services: [], evidence: [], warnings: [],
+    }),
+  });
+
+  assert.deepEqual(snapshot.explicitLinks.map(({ id, source, target }) => [id, source, target]), [
+    ["link:mac", "device:switch", known],
+    ["link:address", known, "device:self"],
+    ["link:local-id", "device:switch", known],
+  ]);
+});
+
+test("[EXT-06, INV-04] a controller link is shown once whichever scan found its device in the neighbor cache", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "boushun-network-links-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const exportPath = path.join(directory, "controller.json");
+  const scan = async (profile, minute, neighbors, id) => {
+    await writeFile(exportPath, JSON.stringify({
+      observedAt: `2026-08-30T00:0${minute}:00.000Z`,
+      devices: [
+        { id: "device:switch-1", mac: "02:00:00:00:00:10", addresses: ["192.168.44.10"] },
+        { id: "device:ap-1", mac: "00:11:22:33:44:02", addresses: ["192.168.44.2"] },
+      ],
+      links: [{ id, source: "device:switch-1", target: "device:ap-1", layer: "l2", relation: "controller-uplink", label: `scan ${minute}` }],
+    }));
+    return collectNetwork({
+      ...PASSIVE,
+      profile,
+      cidr: profile === "deep" ? "192.168.44.0/30" : undefined,
+      allowedCIDRs: ["192.168.44.0/30"],
+      runner: (command, args) => args.includes("neigh") ? { stdout: JSON.stringify(neighbors), stderr: "" } : fixtureRunner(command, args),
+      reverseLookup: async () => [],
+      controllerSnapshotPaths: [exportPath],
+      discoveryCollector: async () => ({ mdns: [], ssdp: [], evidence: [], warnings: [] }),
+      snmpCollector: async () => ({ observations: [], evidence: [], warnings: [] }),
+    });
+  };
+
+  for (const id of [undefined, "link:named"]) {
+    for (const [first, second] of [[NEIGHBORS, []], [[], NEIGHBORS], [NEIGHBORS, NEIGHBORS], [[], []]]) {
+      const current = composeCurrentSnapshot([await scan("deep", 1, first, id), await scan("passive", 2, second, id)]);
+      const deviceIds = new Set(current.devices.map((device) => device.id));
+      assert.deepEqual(current.explicitLinks.map((link) => link.label), ["scan 2"]);
+      assert.ok(current.explicitLinks.every((link) => deviceIds.has(link.source) && deviceIds.has(link.target)));
+    }
+  }
 });
 
 async function fixtureRunner(command, args) {

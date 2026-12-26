@@ -131,7 +131,7 @@ Fixtures include an unchanged STALE neighbor, REACHABLE/PERMANENT/NOARP entries,
 | EXT-03 | P1 | Only one Kubernetes API call succeeds | Preserve the available side and mark the source degraded |
 | EXT-04 | P1 | Both API calls fail or time out | Mark the source unavailable without exposing credential or authentication material |
 | EXT-05 | P0 | Abort the collector | End bounded API calls and do not persist a snapshot |
-| EXT-06 | P1 | Import controller devices, links, and services | Enrich devices by MAC/address and add new entities/evidence without duplicates |
+| EXT-06 | P1 | Import controller devices, links, and services | Enrich devices by MAC/address and add new entities/evidence without duplicates. Links follow a device that local collection already found, and a regenerated export or a later scan shows each link once |
 | EXT-07 | P1 | A controller file is missing, malformed, or partial | Preserve valid fields and results from other files, mark the source degraded, and return a safe file-specific warning |
 | EXT-08 | P0 | A controller document contains an out-of-schema secret marker, also inside a service port or next to a JSON syntax error | The marker never reaches a public API, warning, or evidence record; treat this as a security acceptance gate |
 | EXT-09 | P1 | Receive duplicate or malformed mDNS/SSDP packets or a socket error | Deduplicate valid replies, ignore malformed packets, and close sockets at timeout or abort |
