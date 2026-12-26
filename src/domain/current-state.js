@@ -46,9 +46,10 @@ export function composeCurrentSnapshot(snapshots = []) {
   const withExports = new Set(facts?.unresolvedLinks ? [base, facts] : history);
   const responding = new Set(responses.map((response) => JSON.stringify([response.snapshotId, response.address])));
   // A response comes from the device that something else than an export found at the address, if there is one.
+  // It confirms no exported device if several with different MAC addresses have the address.
   const isUnconfirmed = (snapshot, device) => isOnlyExported(device)
     && !device.addresses?.some((address) => responding.has(JSON.stringify([snapshot.id, address]))
-      && !snapshot.devices.some((other) => !isOnlyExported(other) && other.addresses?.includes(address)));
+      && !snapshot.devices.some((other) => (!isOnlyExported(other) || haveDifferentMacs(other, device)) && other.addresses?.includes(address)));
   const { devices, currentIds } = mergeDevices([...new Set([base, facts, ...newestFirst].filter(Boolean))], withExports, isUnconfirmed);
   const discovery = {
     ...(base.discovery ?? {}),

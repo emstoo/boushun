@@ -2,7 +2,7 @@ import path from "node:path";
 import { assertSafeScanCIDR, parseCIDR } from "../domain/ipv4.js";
 import { exportLookup, linkIdInFile } from "../domain/controller-exports.js";
 import { deviceByAddress, isOtherDevice, ownDeviceId, sharesAddress, unusedDeviceId } from "../domain/device-match.js";
-import { haveDifferentMacs, normalizeMac } from "../domain/mac.js";
+import { haveDifferentMacs, isUnknownMac, normalizeMac } from "../domain/mac.js";
 import { collectLinux } from "./linux.js";
 import { collectKubernetes } from "./kubernetes.js";
 import { collectDiscovery } from "./discovery.js";
@@ -148,11 +148,18 @@ function applyController(snapshot, controller) {
   const byMac = new Map(localDevices.filter((item) => item.mac).map((item) => [item.mac, item]));
   const exportOf = exportLookup(controller.evidence);
   const fileOf = (item) => exportOf(item)?.source;
+  // Some devices have only an address of another kind, such as EUI-64. Their id identifies them, unless it means a local device.
+  const hasOtherAddress = ({ id, mac }) => Boolean(id && mac) && !isUnknownMac(mac) && !localDevices.some((device) => device.id === id);
+  const addressesByMac = new Map([...Map.groupBy(controller.devices, (input) => normalizeMac(input.mac))]
+    .map(([mac, items]) => [mac, items.flatMap((item) => item.addresses ?? [])]));
   const records = controller.devices.map((input) => {
-    const sameMac = byMac.get(normalizeMac(input.mac));
-    const existing = sameMac ?? firstByAddress(localDevices, input, controller.devices);
+    const mac = normalizeMac(input.mac);
+    const sameMac = byMac.get(mac);
+    // Records with one MAC address describe one device, so the order of the exports does not matter.
+    const wanted = mac ? { ...input, addresses: addressesByMac.get(mac) } : input;
+    const existing = sameMac ?? firstByAddress(localDevices, wanted, controller.devices);
     // The first local device with one of the addresses can be another one.
-    const identified = !existing || sameMac || existing.id === input.id || deviceByAddress(localDevices, input) === existing;
+    const identified = !existing || sameMac || existing.id === input.id || deviceByAddress(localDevices, wanted) === existing;
     let device = existing;
     if (existing) {
       existing.name = input.name || existing.name;
@@ -166,7 +173,7 @@ function applyController(snapshot, controller) {
       }
       existing.evidenceIds = [...new Set([...existing.evidenceIds, ...(input.evidenceIds ?? [])])];
       existing.sourceKinds = [...new Set([...(existing.sourceKinds ?? []), "controller-export"] )];
-    } else if (normalizeMac(input.mac) || input.addresses?.length) {
+    } else if (normalizeMac(input.mac) || input.addresses?.length || hasOtherAddress(input)) {
       device = {
         id: null,
         name: input.name ?? null,
@@ -216,12 +223,14 @@ function assignIds(records, localDevices, devices) {
   for (const { input, device, file } of matched) {
     addresses.set(device, [...(addresses.get(device) ?? device.addresses), ...(input.addresses ?? [])]);
     if (device.id === null && !wantedIds.has(device)) wantedIds.set(device, input.id ?? ownDeviceId(input));
-    if ((input.id ?? null) !== null) claim(input.id, { device, file });
-    claim(ownDeviceId(input), { device });
+    // An IP address can match a device without showing that it is the same one, so the record's own MAC address counts.
+    const mac = normalizeMac(input.mac) ?? device.mac;
+    if ((input.id ?? null) !== null) claim(input.id, { device, file, mac });
+    claim(ownDeviceId(input), { device, mac });
   }
   for (const device of localDevices) claim(device.id, { device, isLocal: true });
-  const known = (device) => ({ mac: device.mac, addresses: addresses.get(device) });
-  const differs = (left, right) => left.isLocal || right.isLocal || isOtherDevice(known(left.device), known(right.device), left.file !== right.file);
+  const known = ({ device, mac }) => ({ mac, addresses: addresses.get(device) });
+  const differs = (left, right) => left.isLocal || right.isLocal || isOtherDevice(known(left), known(right), left.file !== right.file);
   const ambiguous = new Set([...claims].filter(([, items]) => items.some((left, index) => items.slice(index + 1).some((right) => differs(left, right)))).map(([id]) => id));
   for (const [device, id] of wantedIds) if (!ambiguous.has(id)) device.id = id;
   for (const device of wantedIds.keys()) device.id ??= unusedDeviceId(device, devices, ambiguous);
@@ -266,9 +275,12 @@ function resolveLinks(links, exported, devices, fileOf) {
     list.push({ ...link, source: source ?? link.source, target: target ?? link.target });
   }
   const connects = (link) => JSON.stringify([[link.source, link.target].sort(), link.layer, link.relation]);
-  const withOwnIds = (list) => list.map((link) => [...resolved, ...unresolved]
-    .some((other) => other.id === link.id && fileOf(other) !== fileOf(link) && connects(other) !== connects(link))
-    ? { ...link, id: linkIdInFile(link, fileOf(link)) } : link);
+  const withOwnIds = (list) => list.map((link) => {
+    const sameId = [...resolved, ...unresolved].filter((other) => other.id === link.id);
+    if (!sameId.some((other) => fileOf(other) !== fileOf(link) && connects(other) !== connects(link))) return link;
+    // Files that report the same connection share the id.
+    return { ...link, id: linkIdInFile(link, fileOf(sameId.find((other) => connects(other) === connects(link)))) };
+  });
   return { resolved: withOwnIds(resolved), unresolved: withOwnIds(unresolved) };
 }
 

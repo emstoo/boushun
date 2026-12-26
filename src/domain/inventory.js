@@ -1,3 +1,4 @@
+import { unusedDeviceId } from "./device-match.js";
 import { containsIPv4 } from "./ipv4.js";
 import { orderedIdentityOperations } from "./identity-operations.js";
 import { resolveInterfacePolicy } from "./interface-policy.js";
@@ -26,10 +27,13 @@ export function buildInventory(snapshot, overrides = EMPTY_OVERRIDES, settings =
     evidenceIds: [...(device.evidenceIds ?? [])],
   }));
   const knownAddresses = new Set(rawDevices.flatMap((item) => item.addresses ?? []));
+  const usedIds = new Set(rawDevices.map((item) => item.id));
   for (const response of currentResponses(observationChecks(snapshot))) {
     if (knownAddresses.has(response.address)) continue;
     knownAddresses.add(response.address);
-    rawDevices.push({ id: `device:ip:${response.address}`, addresses: [response.address], source: response.method,
+    // An exported device can have the id of an address that it does not have any more.
+    const id = `device:ip:${response.address}`;
+    rawDevices.push({ id: usedIds.has(id) ? unusedDeviceId({ addresses: [response.address] }, rawDevices) : id, addresses: [response.address], source: response.method,
       evidenceIds: response.evidenceIds, identityConfidence: "inferred" });
   }
   for (const node of snapshot.kubernetes?.nodes ?? []) {

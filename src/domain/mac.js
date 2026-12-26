@@ -10,8 +10,12 @@ const COMPACT_MAC = /^[0-9a-f]{12}$/;
  */
 export function normalizeMac(value) {
   if (typeof value !== "string") return null;
-  const compact = value.toLowerCase().replace(/[^0-9a-f]/g, "");
-  return UNKNOWN_MACS.has(compact) ? null : compactMac(compact);
+  return isUnknownMac(value) ? null : compactMac(hexDigits(value));
+}
+
+/** Returns whether the text is a MAC address that means "unknown". */
+export function isUnknownMac(value) {
+  return UNKNOWN_MACS.has(hexDigits(value));
 }
 
 /**
@@ -34,6 +38,10 @@ export function haveDifferentMacs(left, right) {
 export function isLocallyAdministeredMac(value) {
   const mac = normalizeMac(value);
   return mac ? (Number.parseInt(mac.slice(0, 2), 16) & 2) !== 0 : false;
+}
+
+function hexDigits(value) {
+  return value.toLowerCase().replace(/[^0-9a-f]/g, "");
 }
 
 function compactMac(compact) {

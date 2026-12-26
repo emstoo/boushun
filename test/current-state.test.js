@@ -339,8 +339,15 @@ test("[INV-04, EXT-06] a device that only an earlier export contained disappears
   assert.deepEqual(linkSummary([answered, withUnresolved(snapshot("2", "passive", { devices: [] }), linkToAp)]), [["x", "device:switch", "device:ap"]]);
   assert.deepEqual(ids(answered, withUnresolved(snapshot("2", "passive", { devices: [device("laptop", 21, 11)] }))), ["device:laptop", "device:switch", "device:polled"]);
   // The response came from the device that local collection found at the address.
-  const reused = { ...answered, devices: [...deep.devices, device("phone", 21, 11)] };
-  assert.deepEqual(ids(reused, passive), ["device:switch", "device:polled", "device:phone"]);
+  for (const last of [21, null]) {
+    const reused = { ...answered, devices: [...deep.devices, device("phone", last, 11)] };
+    assert.deepEqual(ids(reused, passive), ["device:switch", "device:polled", "device:phone"]);
+  }
+  // Two exports gave the address to different devices, so the response does not show which one exists.
+  const claimed = { ...answered, devices: [...deep.devices, { ...device("rival", 31, 11), source: "controller-export" }] };
+  assert.deepEqual(ids(claimed, passive), ["device:switch", "device:polled"]);
+  // Without a MAC address, it can be the same device.
+  assert.deepEqual(ids({ ...answered, devices: [...deep.devices, { ...device("alias", null, 11), source: "controller-export" }] }, passive), ["device:switch", "device:ap", "device:polled", "device:alias"]);
   // Its name does not move to another device that has the IP address now.
   const named = snapshot("1", "deep", { devices: [{ ...device("ap", null, 11), name: "AP Lobby", role: "access-point", source: "controller-export" }] });
   const laptop = { ...device("laptop", 21, 11), name: null };
@@ -361,6 +368,11 @@ test("[INV-04, EXT-06] an unresolved link can use a device that only a response 
     .links.map((link) => [link.source, link.target]);
   assert.deepEqual(summary([answered], []), [["device:switch", "device:ip:192.168.50.20"]]);
   assert.deepEqual(summary([snapshot("1", "standard", { devices: [], scan: { ...scan, probes: [] } })], []), []);
+  // Another device has the id that the response would get.
+  const renamed = { ...device("x", 40, 21), id: "device:ip:192.168.50.20", name: "Renamed", source: "controller-export" };
+  const inventory = buildInventory(composeCurrentSnapshot([answered, withUnresolved(snapshot("2", "passive", { devices: [renamed] }))]));
+  assert.deepEqual(inventory.devices.map((item) => [item.id, item.name]), [["device:ip:192.168.50.20", "Renamed"], ["device:ip:192.168.50.20-2", null]]);
+  assert.deepEqual(summary([{ ...answered, devices: [{ ...renamed, source: "neighbor-cache" }], profile: "deep" }], [device("moved", 40, 22)]), [["device:switch", "device:moved"]]);
   // The address belongs to another device now, or the id meant a device with a known MAC address.
   assert.deepEqual(summary([answered], [device("other", 30, 20)]), []);
   const identified = snapshot("0", "passive", { devices: [{ ...device("x", 20, 20), id: "device:ip:192.168.50.20" }] });
