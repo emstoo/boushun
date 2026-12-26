@@ -100,3 +100,19 @@ test("[EXT-06, EXT-07] a controller value of false is not a name, and one unusab
   assert.deepEqual(result.warnings, ["devices addresses", "services clusterAddresses"]
     .map((field) => `Controller export ${exportPath}: ignored invalid ${field} values`));
 });
+
+test("[EXT-07, EXT-08] a syntax error in a controller export never puts file content into the warning", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "boushun-controller-syntax-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const marker = "TEST_SECRET_MARKER";
+  const exportPath = path.join(directory, "syntax.json");
+  const missingPath = path.join(directory, "missing.json");
+  for (const text of [marker, `{"token":"${marker}"`, `{"token":"a" ${marker}}`, `{"token":${marker}}`]) {
+    await writeFile(exportPath, text);
+    const result = await collectControllerSnapshots([exportPath, missingPath], "2026-08-31T00:00:00.000Z");
+    assert.deepEqual(result.warnings, [
+      `Controller export ${exportPath}: the file is not valid JSON`,
+      `Controller export ${missingPath}: ENOENT`,
+    ]);
+  }
+});

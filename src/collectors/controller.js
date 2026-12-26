@@ -25,10 +25,16 @@ export async function collectControllerSnapshots(paths, observedAt) {
       links.push(...normalized.links.map((item, index) => ({ ...item, id: item.id ?? `link:controller:${digest}:${index}`, evidenceIds: [...new Set([...(item.evidenceIds ?? []), record.id])] })));
       services.push(...normalized.services.map((item) => ({ ...item, evidenceIds: [...new Set([...(item.evidenceIds ?? []), record.id])] })));
     } catch (error) {
-      warnings.push(`Controller export ${filePath}: ${String(error.code ?? error.message ?? error).slice(0, 160)}`);
+      warnings.push(`Controller export ${filePath}: ${readFailure(error)}`);
     }
   }
   return { devices, links, services, evidence, warnings };
+}
+
+/** Describes a failed read without the parser message, which can quote a credential from the file. */
+function readFailure(error) {
+  if (error instanceof SyntaxError) return "the file is not valid JSON";
+  return error.code ?? "the file could not be processed";
 }
 
 const DEVICE_FIELDS = ["id", "name", "mac", "addresses", "role", "manufacturer", "model", "state", "interface", "identityConfidence", "evidenceIds"];
