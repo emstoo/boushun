@@ -38,11 +38,6 @@ export function exportLookup(evidence) {
   return (item) => records.get(item.evidenceIds?.findLast((id) => records.has(id)));
 }
 
-/** Returns whether two devices come from different export files. A file is undefined for a device of no export. */
-export function areOtherFiles(left, right) {
-  return Boolean(left && right && left !== right);
-}
-
 /**
  * Returns which device each id of each export file meant in a scan, as records
  * with `file`, `id`, `deviceId`, and the stored `device`. The two are null if the

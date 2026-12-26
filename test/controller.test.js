@@ -33,6 +33,17 @@ test("[EXT-06, EXT-08, API-11] controller exports retain schema fields without e
   assert.doesNotMatch(JSON.stringify(result), new RegExp(marker));
 });
 
+test("[EXT-06] a missing, invalid, or future time of a controller export is unknown", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "boushun-controller-time-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const exportPath = path.join(directory, "controller.json");
+  for (const [observedAt, expected] of [[undefined, null], ["yesterday", null], ["2026-08-31T00:00:01.000Z", null], ["2026-08-30T00:00:00Z", "2026-08-30T00:00:00.000Z"]]) {
+    await writeFile(exportPath, JSON.stringify({ observedAt }));
+    const { evidence } = await collectControllerSnapshots([exportPath], "2026-08-31T00:00:00.000Z");
+    assert.equal(evidence[0].sourceObservedAt, expected);
+  }
+});
+
 test("[EXT-07] malformed controller fields do not discard valid fields or other files", async (t) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "boushun-controller-partial-"));
   t.after(() => rm(directory, { recursive: true, force: true }));

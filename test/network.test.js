@@ -332,6 +332,9 @@ test("[EXT-06] the order of exports does not change which local device they mean
   assert.equal(taken.devices.find((device) => device.id === "device:ip:192.168.44.3").mac, null);
   const camera = await collectWithController([withoutMac(3)], [record("device:ip:192.168.44.3", null, [3]), record("camera", null, [9])], []);
   assert.ok(camera.devices.some((device) => device.id === "camera"));
+  // One of the records could mean two local devices, so it shows nothing about the other one.
+  const several = await collectWithController([withoutMac(2), withoutMac(3)], [record("ap", null, [2]), record("ap", null, [3, 2], second), record("sw", 10)], [link("x", "sw", "ap"), link("y", "sw", "ap", "evidence:second")]);
+  assert.deepEqual(several.links, [["x", "sw", "device:ip:192.168.44.2"]]);
   // The addresses that both files list belong to one local device.
   const parts = await collectWithController([neighbor(20, 2), neighbor(20, 3)].map((item) => ({ ...item, lladdr: undefined })), [record("a", 30, [2]), record("b", 30, [3], second), record("sw", 10)], [link("x", "sw", "a")]);
   assert.deepEqual(parts.links, []);

@@ -546,6 +546,17 @@ test("[INV-04, EXT-06] devices of two exports with the same id stay separate bet
   assert.deepEqual(summary(device("1", null, 50), from("a", device("1", null, 40))), [["device:1", 2]]);
 });
 
+test("[INV-04] a device keeps the role and sources that only an earlier scan found", () => {
+  const current = (earlier, later) => {
+    const { devices } = composeCurrentSnapshot([snapshot("1", "deep", { devices: [{ ...device("x", 20, 20), source: "neighbor-cache", ...earlier }] }), snapshot("2", "passive", { devices: [{ ...device("x", 20, 20), ...later }] })]);
+    return [devices[0].role, devices[0].sourceKinds];
+  };
+  assert.deepEqual(current({ role: "switch", sourceKinds: ["snmpv3"] }, { role: "host", source: "controller-export", sourceKinds: ["dhcp"] }), ["switch", ["controller-export", "dhcp", "neighbor-cache", "snmpv3"]]);
+  assert.deepEqual(current({ role: "switch" }, {}), ["switch", ["neighbor-cache"]]);
+  assert.deepEqual(current({ role: "switch" }, { role: "gateway" }), ["gateway", ["neighbor-cache"]]);
+  assert.deepEqual(current({ role: "host" }, { role: "gateway" }), ["gateway", ["neighbor-cache"]]);
+});
+
 test("[INV-04] scans with the same id are combined like other scans, and the newest one stays the base", () => {
   const deep = snapshot("1", "deep", { evidence: [{ id: "evidence:snmp", type: "snmp-topology" }], devices: [device("switch", 10, 10), { ...device("ap", 11, 11), name: "old" }], explicitLinks: [uplink("switch", "ap", { id: "link:lldp", label: "x" })] });
   const passive = snapshot("1", "passive", { devices: [{ ...device("ap", 11, 11), name: "new" }] });

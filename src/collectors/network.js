@@ -207,14 +207,14 @@ function applyController(snapshot, controller) {
     const id = input.id ?? generatedId(input, file);
     // Without an address, only the id itself can name a local device.
     const named = device ?? localDevices.find((item) => item.id === id);
-    return { id, file, deviceId: identified ? named?.id : null, isGenerated: (input.id ?? null) === null };
+    return { id, file, deviceId: identified ? named?.id : null };
   });
   const { resolved, unresolved } = resolveLinks(controller.links, exported, snapshot.devices, fileOf);
   snapshot.explicitLinks = [...(snapshot.explicitLinks ?? []), ...resolved];
   // The device can still be known from an earlier scan, so composeCurrentSnapshot() looks for it.
   snapshot.unresolvedLinks = unresolved;
   // Later scans need to know which device an id meant in its file, also if the device has another id here.
-  snapshot.exportedIds = [...Map.groupBy(exported.filter(({ file, isGenerated }) => file && !isGenerated), ({ file }) => file)]
+  snapshot.exportedIds = [...Map.groupBy(exported.filter(({ file }) => file), ({ file }) => file)]
     .map(([file, items]) => ({ file, ids: items.map(({ id, deviceId }) => ({ id, deviceId })) }));
   snapshot.controller = { services: controller.services };
   snapshot.evidence.push(...controller.evidence);

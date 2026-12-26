@@ -283,7 +283,7 @@ function mergeDevices(snapshots, withExports, isUnconfirmed, exportedIdsIn) {
     }
     // The current state does not contain these devices. Another record with the same id shows which one it meant only if it can be the same device.
     for (const stored of gone) {
-      const isDifferent = snapshot.devices.some((other) => other.id === stored.id && other !== stored && isOtherDevice(other, stored, true));
+      const isDifferent = snapshot.devices.some((other) => other.id === stored.id && isOtherDevice(other, stored, true));
       if (!ids.has(stored.id) || isDifferent) ids.set(stored.id, null);
     }
   }
@@ -316,7 +316,7 @@ function mergeDevice(devices, newer, candidate, origins, origin, isGone) {
   if (candidate.id === "device:self") return { device: self, certain: Boolean(self) };
   const sameMac = origin.mac ? devices.filter((device) => origins.get(device).ownMac === origin.mac) : [];
   const identified = sameMac.find((device) => device.id === candidate.id) ?? sameMac[0] ?? devices.find(isSameExport) ?? devices.find(isSameId);
-  if (!identified && isGone) return { certain: false };
+  if (!identified && isGone) return {};
   const current = identified
     ?? (origin.mac ? devices.find((device) => origins.get(device).mac === origin.mac) : null)
     ?? newer.find((device) => sharesAddress(device, candidate) && isPossible(device));
