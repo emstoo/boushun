@@ -246,13 +246,39 @@ test("[EXT-06, INV-04] a MAC address that only means unknown does not identify a
 
 test("[EXT-06] a device with an address that is not a MAC address is stored under its id", async () => {
   const sensor = record("sensor", null, undefined, { mac: "00:11:22:33:44:55:66:77" });
-  const result = await collectWithController([neighbor(20, 2)], [record("sw", 10), sensor, record(undefined, null, undefined, { mac: "unknown" })], [link("x", "sw", "sensor")]);
+  const result = await collectWithController([neighbor(20, 2)], [record("sw", 10), sensor], [link("x", "sw", "sensor")]);
   assert.deepEqual(result.devices.slice(2).map((device) => [device.id, device.mac]), [["sw", "02:00:00:00:00:10"], ["sensor", null]]);
   assert.deepEqual(result.links, [["x", "sw", "sensor"]]);
+  // Without an id, the address identifies the device in its file.
+  const withoutId = [77, 88].map((last) => record(undefined, null, undefined, { name: `s${last}`, mac: `00:11:22:33:44:55:66:${last}` }));
+  const ids = async (devices) => new Map((await collectWithController([], devices, [])).devices.slice(1).map((device) => [device.name, device.id]));
+  const generated = await ids(withoutId);
+  assert.equal(new Set(generated.values()).size, 2);
+  for (const id of generated.values()) assert.match(id, /^device:controller:[0-9a-f]{16}$/);
+  assert.deepEqual(new Map([...await ids(withoutId.toReversed())].reverse()), generated);
   // The id can also be the one of a local device.
   const known = "device:mac:02:00:00:00:00:20";
   const local = await collectWithController([neighbor(20, 2)], [record("sw", 10), { ...sensor, id: known }], [link("x", "sw", known)]);
   assert.deepEqual([local.devices.length, local.links], [3, [["x", "sw", known]]]);
+});
+
+test("[EXT-06] the order of devices without a MAC and IP address does not change which ids they get", async () => {
+  const [second, third] = ["second", "third"].map((name) => ({ evidenceIds: [`evidence:${name}`] }));
+  const eui = (id, last, extra) => record(id, null, undefined, { name: id, mac: `00:11:22:33:44:55:66:${last}`, ...extra });
+  // The ids mean several devices, because the other files use them for devices with different MAC addresses.
+  const others = [record("door", 20, [20], second), record("motion", 21, [21], second), record("door", 30, [30], third), record("motion", 31, [31], third)];
+  const ids = async (...sensors) => Object.fromEntries((await collectWithController([], [...sensors, ...others], [])).devices.filter((device) => device.name && device.id !== "device:self").map((device) => [device.name, device.id]));
+  const expected = await ids(eui("door", 77), eui("motion", 88));
+  assert.deepEqual(await ids(eui("motion", 88), eui("door", 77)), expected);
+  assert.match(expected.door, /^device:controller:[0-9a-f]{16}$/);
+  assert.notEqual(expected.door, expected.motion);
+  // The text can be the same for devices whose address is unknown.
+  const unknown = await ids(eui("door", 77, { mac: "unknown" }), eui("motion", 88, { mac: "unknown" }));
+  assert.notEqual(unknown.door, unknown.motion);
+  // The same id in another file is another device.
+  assert.notEqual((await ids(eui("door", 77, third))).door, expected.door);
+  const { links } = await collectWithController([], [record("sw", 10), eui("door", 77), ...others], [link("x", "sw", "door")]);
+  assert.deepEqual(links, [["x", "sw", expected.door]]);
 });
 
 test("[EXT-06] no device keeps an id that another export uses for a local device", async () => {

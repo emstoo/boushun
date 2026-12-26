@@ -22,6 +22,11 @@ export function linkIdInFile(link, filePath) {
   return linkIdFor([filePath, link.id]);
 }
 
+/** Returns an id for a device of one file that has neither a MAC nor an IP address. */
+export function deviceIdInFile(device, filePath) {
+  return `device:controller:${digest([filePath, device.id ?? null, device.mac])}`;
+}
+
 /** Returns a function that finds the evidence of the export file that a device or link was read from. */
 export function exportLookup(evidence) {
   const records = new Map((evidence ?? []).filter((record) => record.type === "controller-export").map((record) => [record.id, record]));
@@ -37,5 +42,9 @@ export function lastExports(snapshots = []) {
 }
 
 function linkIdFor(parts) {
-  return `link:controller:${createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 16)}`;
+  return `link:controller:${digest(parts)}`;
+}
+
+function digest(parts) {
+  return createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 16);
 }
