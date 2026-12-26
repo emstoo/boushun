@@ -107,7 +107,7 @@ async function collectWithController(neighbors, devices, links) {
   });
   const deviceIds = new Set(snapshot.devices.map((device) => device.id));
   assert.ok(snapshot.explicitLinks.every((item) => deviceIds.has(item.source) && deviceIds.has(item.target)));
-  return { devices: snapshot.devices, links: snapshot.explicitLinks.map((item) => [item.id, item.source, item.target]) };
+  return { devices: snapshot.devices, links: snapshot.explicitLinks.map((item) => [item.id, item.source, item.target]), unresolved: snapshot.unresolvedLinks.map((item) => [item.id, item.source, item.target]) };
 }
 
 test("[EXT-06, EXT-14] controller links follow a device that local collection already found", async () => {
@@ -135,6 +135,8 @@ test("[EXT-06, EXT-14] controller links follow a device that local collection al
     ["link:address", known, "device:self"],
     ["link:local-id", "device:switch", known],
   ]);
+  // Only an unknown device can still be found in an earlier scan.
+  assert.deepEqual(result.unresolved, [["link:missing", "device:switch", "device:missing"]]);
 });
 
 test("[EXT-06, EXT-14] a controller link does not follow an IP address that does not identify one device", async () => {
@@ -168,6 +170,8 @@ test("[EXT-06] a controller device with another MAC address stays separate from 
   assert.deepEqual([names[known], names["device:other"], names["device:mac:02:00:00:00:00:31"]], [null, "Other", "Reused local id"]);
   assert.equal(devices.filter((device) => device.id === known).length, 1);
   assert.deepEqual(links, [["link:other", "device:switch", "device:other"], ["link:reused", "device:switch", "device:mac:02:00:00:00:00:31"]]);
+  const alone = await collectWithController([neighbor(20, 2)], [record("device:other", 30, [2], { name: "Other" })], []);
+  assert.deepEqual(alone.devices.filter((device) => device.id !== "device:self").map((device) => [device.id, device.name]), [[known, null], ["device:other", "Other"]]);
 });
 
 test("[EXT-06] an exported device does not take over the id or the missing MAC address of a local device", async () => {
@@ -179,9 +183,32 @@ test("[EXT-06] an exported device does not take over the id or the missing MAC a
   const local = "device:ip:192.168.44.2";
   const one = await collectWithController([withoutMac], [record("a", 30, [2]), record("b", 10)], [link("x", "a", "b")]);
   assert.deepEqual(one.links, [["x", local, "b"]]);
+  // Later scans need the MAC address to tell the device from others that get its IP address.
+  assert.equal(one.devices.find((device) => device.id === local).mac, "02:00:00:00:00:30");
   // Two MAC addresses at one address: nothing shows which one the local device has.
   const two = await collectWithController([withoutMac], [record("a", 30, [2]), record("c", 31, [2]), record("b", 10)], [link("x", "a", "b"), link("y", "c", "b")]);
   assert.deepEqual(two.links, [["x", "a", "b"], ["y", "c", "b"]]);
+});
+
+test("[EXT-06] an exported id that is generated for another device does not combine the two", async () => {
+  const mac = (last) => `device:mac:02:00:00:00:00:${last}`;
+  const second = { evidenceIds: ["evidence:second"] }, third = { evidenceIds: ["evidence:third"] };
+  const { devices, links } = await collectWithController([], [
+    record("ap", 12, [12]), record("ap", 13, [13], second), record(mac(12), 14, [14], third), record(undefined, 15, [15]), record("sw", 16, [16]),
+  ], [link("first", "ap", "sw"), link("third", mac(12), "sw", "evidence:third"), link("without-id", mac(15), "sw")]);
+  assert.deepEqual(devices.slice(-5).map((device) => [device.id, device.mac.slice(-2)]), [[mac(12), "12"], ["ap", "13"], [mac(14), "14"], [mac(15), "15"], ["sw", "16"]]);
+  assert.deepEqual(links, [["first", mac(12), "sw"], ["third", mac(14), "sw"], ["without-id", mac(15), "sw"]]);
+});
+
+test("[EXT-06] a link id that two exports use for different connections keeps both links", async () => {
+  const second = { evidenceIds: ["evidence:second"] };
+  const devices = [record("a", 10), record("b", 11), record("c", 12, undefined, second), record("d", 13, undefined, second)];
+  const collect = (...links) => collectWithController([], devices, links);
+  const both = await collect(link("1", "a", "b"), link("1", "c", "d", "evidence:second"));
+  assert.deepEqual(both.links.map(([, source, target]) => [source, target]), [["a", "b"], ["c", "d"]]);
+  assert.equal(new Set(both.links.map(([id]) => id)).size, 2);
+  // Two files can report the same connection, also in the other direction.
+  assert.deepEqual((await collect(link("1", "a", "b"), link("1", "b", "a", "evidence:second"))).links.map(([id]) => id), ["1", "1"]);
 });
 
 test("[EXT-14] SNMP links start at the local device when an exported device claims the same IP address", async () => {
@@ -234,6 +261,18 @@ test("[EXT-06, EXT-14] controller exports can use the same id for different devi
   assert.deepEqual((await collectWithController([], devices, links)).links, result.links);
 });
 
+test("[EXT-06, EXT-07] a scan that cannot read an export keeps its devices and links from an earlier scan", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "boushun-network-previous-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const exportPath = path.join(directory, "missing.json");
+  const raw = { devices: [{ id: "a", mac: "02:00:00:00:00:10" }, { id: "b", mac: "02:00:00:00:00:11" }], links: [{ source: "a", target: "b" }], services: [] };
+  const previousExports = new Map([[exportPath, { id: "evidence:previous", type: "controller-export", source: exportPath, raw }]]);
+  const snapshot = await collectNetwork({ ...PASSIVE, controllerSnapshotPaths: [exportPath], previousExports });
+  assert.deepEqual(snapshot.explicitLinks.map((item) => [item.source, item.target, item.evidenceIds]), [["a", "b", ["evidence:previous"]]]);
+  assert.ok(snapshot.evidence.some((item) => item.id === "evidence:previous"));
+  assert.equal(snapshot.sources.find((source) => source.id === "controller-exports").status, "degraded");
+});
+
 test("[EXT-06, INV-04] a controller link is shown once whichever scan found its device in the neighbor cache", async (t) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "boushun-network-links-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -267,9 +306,8 @@ test("[EXT-06, INV-04] a controller link is shown once whichever scan found its 
       // v0.2.1 and earlier derived the id from the whole export.
       if (legacy) deep.explicitLinks[0].id = `link:controller:${deep.evidence.find((item) => item.type === "controller-export").id.slice("evidence:".length)}:0`;
       const current = composeCurrentSnapshot([deep, passive]);
-      const deviceIds = new Set(current.devices.map((device) => device.id));
-      assert.deepEqual(current.explicitLinks.map((link) => link.label), ["scan 2"]);
-      assert.ok(current.explicitLinks.every((link) => deviceIds.has(link.source) && deviceIds.has(link.target)));
+      const macs = new Map(current.devices.map((device) => [device.id, device.mac]));
+      assert.deepEqual(current.explicitLinks.map((link) => [link.label, macs.get(link.source), macs.get(link.target)]), [["scan 2", "02:00:00:00:00:10", "00:11:22:33:44:02"]]);
     }
   }
 });

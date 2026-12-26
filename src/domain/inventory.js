@@ -490,7 +490,7 @@ function applyMerges(merges, { devices, interfaces, assignments, links }) {
       item.advertisedByDeviceIds = (item.advertisedByDeviceIds ?? []).map((id) => sourceIds.includes(id) ? targetId : id);
     }
     for (const link of links.values()) {
-      const inside = sourceIds.includes(link.source) && sourceIds.includes(link.target);
+      const inside = [link.source, link.target].every((id) => id === targetId || sourceIds.includes(id));
       if (inside) links.delete(link.id);
       if (sourceIds.includes(link.source)) link.source = targetId;
       if (sourceIds.includes(link.target)) link.target = targetId;

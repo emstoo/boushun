@@ -4,6 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { collectControllerSnapshots } from "../src/collectors/controller.js";
+import { lastExports } from "../src/domain/controller-exports.js";
 
 test("[EXT-06, EXT-08, API-11] controller exports retain schema fields without exposing out-of-schema markers", async (t) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "boushun-controller-"));
@@ -137,4 +138,51 @@ test("[EXT-06] controller links without an id keep the same id when the export i
     { ...link, relation: "wireless" }, { ...link, layer: "l3" }, { ...link, target: "device:ap-2" }, { ...link, label: "port 8, 1 Gbps", confidence: "strong" }, { ...link, label: "port 9" },
   ]);
   assert.deepEqual(second, [first[5], first[4], first[2], first[0], first[1]]);
+});
+
+test("[EXT-06, EXT-07] a controller export that cannot be read keeps the content of its last successful read", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "boushun-controller-previous-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const exportPath = path.join(directory, "export.json");
+  const otherPath = path.join(directory, "other.json");
+  const write = (file, name) => writeFile(file, JSON.stringify({ devices: [{ id: 7, name }], links: [{ source: 7, target: "b" }], services: [{ id: "s", name }] }));
+  const scans = [];
+  const collect = async (minute) => {
+    const result = await collectControllerSnapshots([exportPath, otherPath], `2026-08-31T00:0${minute}:00.000Z`, lastExports(scans));
+    scans.push({ evidence: result.evidence });
+    return result;
+  };
+
+  await write(exportPath, "first");
+  await write(otherPath, "other");
+  await collect(1);
+  await write(exportPath, "second");
+  const read = await collect(2);
+  await writeFile(exportPath, "{");
+  // Two failed reads in a row keep the content and the time of the read that succeeded.
+  await collect(3);
+  const failed = await collect(4);
+  assert.deepEqual(failed.devices.map((device) => device.name), ["second", "other"]);
+  for (const key of ["devices", "links", "services"]) assert.deepEqual(failed[key], read[key]);
+  assert.deepEqual(failed.evidence.map((record) => record.retrievedAt), ["2026-08-31T00:02:00.000Z", "2026-08-31T00:04:00.000Z"]);
+  assert.deepEqual(failed.warnings, [`Controller export ${exportPath}: the file is not valid JSON; the content of the last successful read is used`]);
+  await write(exportPath, "third");
+  assert.deepEqual((await collect(5)).devices.map((device) => device.name), ["third", "other"]);
+
+  // The evidence of an imported database can contain anything.
+  await writeFile(exportPath, "{");
+  for (const raw of [undefined, null, "text", { devices: 5, links: [null, { source: { toString: null } }] }]) {
+    const previous = new Map([[exportPath, { id: "evidence:x", type: "controller-export", source: exportPath, raw }]]);
+    const result = await collectControllerSnapshots([exportPath], "2026-08-31T00:00:00.000Z", previous);
+    assert.deepEqual([result.devices.length, result.warnings.length], [0, 1]);
+  }
+});
+
+test("[EXT-07] repeated ids in one controller export cause a warning", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "boushun-controller-repeated-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const exportPath = path.join(directory, "export.json");
+  await writeFile(exportPath, JSON.stringify({ devices: [{ id: 7 }, { id: "7" }, {}, {}], links: [{ source: "7", target: "b" }, { source: "7", target: "b" }] }));
+  const result = await collectControllerSnapshots([exportPath], "2026-08-31T00:00:00.000Z");
+  assert.deepEqual(result.warnings, [`Controller export ${exportPath}: some devices have the same id`]);
 });

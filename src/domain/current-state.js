@@ -1,5 +1,5 @@
-import { exportRecords, idText, readExports, sameEndpoints } from "./controller-links.js";
-import { deviceByAddress, sharesAddress } from "./device-match.js";
+import { exportLookup } from "./controller-exports.js";
+import { isOtherDevice, ownDeviceId, sharesAddress } from "./device-match.js";
 import { haveDifferentMacs } from "./mac.js";
 import { observationChecks, currentResponses } from "./observation.js";
 
@@ -42,7 +42,7 @@ export function composeCurrentSnapshot(snapshots = []) {
 
   // Newer scans come first, so that they decide which device an address belongs to.
   const newestFirst = [icmp, deep, ...respondingSnapshots].filter(Boolean).sort((left, right) => history.indexOf(right) - history.indexOf(left));
-  const { devices, macs } = mergeDevices(stampedDevices(base), uniqueSnapshots([facts, ...newestFirst]).flatMap(stampedDevices));
+  const { devices, currentIds } = mergeDevices(uniqueSnapshots([base, facts, ...newestFirst]));
   const discovery = {
     ...(base.discovery ?? {}),
     dhcp: facts?.discovery?.dhcp ?? [],
@@ -51,7 +51,7 @@ export function composeCurrentSnapshot(snapshots = []) {
   };
   const sources = composeSources({ base, facts, icmp, deep, tcp, udp });
   const evidence = uniqueById(selected.flatMap((snapshot) => snapshot.evidence ?? []));
-  const explicitLinks = composeLinks(history, facts, deep, (device) => currentDeviceId(devices, macs, device));
+  const explicitLinks = composeLinks(facts, deep, newestFirst, currentIds);
   const warnings = [...new Set(selected.flatMap((snapshot) => snapshot.warnings ?? []))];
 
   return {
@@ -145,111 +145,96 @@ function composeSummary(summary, icmp, tcp, udp) {
 }
 
 /**
- * Combines the links of the newest facts and the last deep scan. Both scans read
- * the controller exports, so the last successful read of a file since the deep
- * scan decides which links the file still contains. The deep scan only adds
- * links from SNMP and links whose devices the later scans did not find.
+ * Combines the links of the newest facts, which contain all controller exports,
+ * with the SNMP links of the last deep scan.
  */
-function composeLinks(history, facts, deep, currentDevice) {
-  const lastSnapshots = new Map();
-  for (const snapshot of deep ? history.slice(history.indexOf(deep)) : [facts]) {
-    for (const record of exportRecords(snapshot)) lastSnapshots.set(record.source, snapshot);
-  }
-  const reads = new Map([...new Set([facts, deep, ...lastSnapshots.values()])].map((snapshot) => [snapshot, readExports(snapshot)]));
-  const { exports: deepExports, fileOf, currentId } = reads.get(deep);
-  const isCurrent = (link) => {
-    const file = fileOf(link);
-    const snapshot = lastSnapshots.get(file);
-    if (!snapshot || snapshot === deep) return true;
-    const { devices, links } = reads.get(snapshot).exports.get(file);
-    const latest = links.get(idText(currentId(link)));
-    return latest !== undefined && sameEndpoints(latest, deepExports.get(file)?.links.get(idText(currentId(link))))
-      && [latest.source, latest.target].every((id) => !isRejected(snapshot, devices, id));
+function composeLinks(facts, deep, earlier, currentIds) {
+  if (!facts) return [];
+  const idIn = (snapshot, id) => currentIds.get(snapshot).has(id) ? currentIds.get(snapshot).get(id) : id;
+  const linksOf = (snapshot) => (snapshot.explicitLinks ?? []).map((link) => ({ ...link, source: idIn(snapshot, link.source), target: idIn(snapshot, link.target) }));
+  // Only local ids mean the same device in every scan.
+  const earlierId = (id) => {
+    const owner = earlier.find((snapshot) => snapshot.devices?.some((device) => device.id === id && device.source !== "controller-export"));
+    return owner ? currentIds.get(owner).get(id) : null;
   };
-  const linksOf = (snapshot, isWanted) => currentLinks(snapshot, reads.get(snapshot), currentDevice, isWanted);
-  const links = [
-    ...linksOf(facts),
-    ...[...new Set(lastSnapshots.values())].filter((snapshot) => snapshot !== facts && snapshot !== deep)
-      .flatMap((snapshot) => linksOf(snapshot, (link, file) => lastSnapshots.get(file) === snapshot)),
-    ...(deep && deep !== facts ? linksOf(deep, isCurrent) : []),
-  ];
+  const factsId = (id) => currentIds.get(facts).get(id) ?? earlierId(id);
+  const links = [...linksOf(facts), ...(facts.unresolvedLinks ?? []).map((link) => ({ ...link, source: factsId(link.source), target: factsId(link.target) }))];
+  if (deep && deep !== facts) {
+    const exportOf = exportLookup(deep.evidence);
+    links.push(...linksOf(deep).filter((link, index) => {
+      if (!exportOf(link)) return true;
+      // Releases up to v0.2.1 stored no unresolved links, so the deep scan provides them until the next scan.
+      const stored = deep.explicitLinks[index];
+      return !facts.unresolvedLinks && link.source === stored.source && link.target === stored.target;
+    }));
+  }
   const ids = new Set();
-  return links.filter((link) => !ids.has(link.id) && ids.add(link.id));
-}
-
-/** Returns whether a scan found the address of an exported device but could not tell which local device it is. */
-function isRejected(snapshot, devices, id) {
-  const devicesWithId = devices.filter((device) => idText(device.id) === idText(id));
-  return devicesWithId.some((device) => !device.mac && Array.isArray(device.addresses)
-    && snapshot.devices?.some((item) => sharesAddress(item, device))
-    && !snapshot.devices.some((item) => item.id === idText(id)) && !deviceByAddress(snapshot.devices, device));
-}
-
-/** Returns the wanted links of a snapshot with their current ids and those of their devices. */
-function currentLinks(snapshot, { currentId, fileOf }, currentDevice, isWanted = () => true) {
-  if (!snapshot?.explicitLinks?.length) return [];
-  const deviceIds = new Map();
-  for (const device of snapshot.devices ?? []) {
-    const id = currentDevice(device);
-    // Releases up to v0.2.1 could store different devices with the same id.
-    deviceIds.set(device.id, !deviceIds.has(device.id) || deviceIds.get(device.id) === id ? id : null);
-  }
-  return uniqueById(snapshot.explicitLinks.filter((link) => isWanted(link, fileOf(link))).flatMap((link) => {
-    const [source, target] = [link.source, link.target].map((id) => deviceIds.has(id) ? deviceIds.get(id) : id);
-    if (source === null || target === null) return [];
-    // Two devices of the snapshot can be one device now.
-    if (source === target && link.source !== link.target) return [];
-    return [{ ...link, id: currentId(link), source, target }];
-  }));
+  // Devices that were separate in a scan can be one device now.
+  return links.filter((link) => link.source !== null && link.target !== null && link.source !== link.target && !ids.has(link.id) && ids.add(link.id));
 }
 
 /**
- * Returns null if the current state has no device that is certainly the given
- * one. An IP address does not show this, because it can have moved since then.
+ * Combines the devices of several scans, starting with the newest. `currentIds`
+ * has the id in the current state for each device id of each scan. It is null if
+ * only an IP address connects the devices, because that can have moved since.
  */
-function currentDeviceId(devices, macs, device) {
-  const sameId = devices.find((item) => item.id === device.id);
-  if (sameId && (sameId.id === "device:self" || !haveDifferentMacs({ mac: macs.get(sameId.id) }, device))) return sameId.id;
-  return (device.mac ? devices.find((item) => item.mac === device.mac)?.id : null) ?? null;
-}
-
-/**
- * Combines devices of several scans. `macs` contains the MAC address of each
- * device, or the one that a device without a MAC address was combined with, so
- * that it does not connect devices whose MAC addresses differ.
- */
-function mergeDevices(baseDevices, enrichmentDevices) {
-  const devices = baseDevices.map(cloneDevice);
-  const macs = new Map(devices.map((device) => [device.id, device.mac]));
-  for (const candidate of enrichmentDevices) {
-    // Local configuration belongs exclusively to the latest snapshot.
-    if (candidate.id === "device:self") continue;
-    const current = findMatchingDevice(devices, macs, candidate);
-    if (current?.id === "device:self") continue;
-    if (!current) {
-      const id = devices.some((device) => device.id === candidate.id) ? `device:mac:${candidate.mac}` : candidate.id;
-      devices.push({ ...cloneDevice(candidate), id });
-      macs.set(id, candidate.mac);
-      continue;
-    }
-    macs.set(current.id, macs.get(current.id) ?? candidate.mac);
-    current.addresses = unique([...(current.addresses ?? []), ...(candidate.addresses ?? [])]);
-    current.evidenceIds = unique([...(current.evidenceIds ?? []), ...(candidate.evidenceIds ?? [])]);
-    current.sourceKinds = unique([current.source, ...(current.sourceKinds ?? []), candidate.source, ...(candidate.sourceKinds ?? [])].filter(Boolean));
-    for (const field of ["name", "manufacturer", "model", "os"]) current[field] ||= candidate[field] ?? null;
-    if ((current.role ?? "host") === "host" && candidate.role && candidate.role !== "host") current.role = candidate.role;
-    if (confidenceRank(candidate.identityConfidence) > confidenceRank(current.identityConfidence)) {
-      current.identityConfidence = candidate.identityConfidence;
+function mergeDevices(snapshots) {
+  const devices = [];
+  const currentIds = new Map();
+  // The MAC address and export file of each device, also if it got them from another scan.
+  const origins = new Map();
+  for (const [index, snapshot] of snapshots.entries()) {
+    const exportOf = exportLookup(snapshot.evidence);
+    const ids = new Map();
+    currentIds.set(snapshot, ids);
+    for (const candidate of stampedDevices(snapshot)) {
+      const origin = { mac: candidate.mac, file: candidate.source === "controller-export" ? exportOf(candidate)?.source : undefined };
+      const { device, certain } = index === 0 ? addDevice(devices, candidate, origins, origin) : mergeDevice(devices, candidate, origins, origin);
+      const id = certain ? device.id : null;
+      // Releases up to v0.2.1 could store different devices with the same id.
+      ids.set(candidate.id, !ids.has(candidate.id) || ids.get(candidate.id) === id ? id : null);
     }
   }
-  return { devices, macs };
+  return { devices, currentIds };
 }
 
-function findMatchingDevice(devices, macs, candidate) {
-  const isPossible = (device) => !haveDifferentMacs({ mac: macs.get(device.id) }, candidate);
-  return devices.find((device) => device.id === candidate.id && isPossible(device))
-    ?? (candidate.mac ? devices.find((device) => device.mac === candidate.mac) : null)
+function addDevice(devices, candidate, origins, origin) {
+  const device = cloneDevice(candidate);
+  devices.push(device);
+  origins.set(device, origin);
+  return { device, certain: true };
+}
+
+/** Adds a device of an earlier scan to the device that it matches, or as a device of its own. */
+function mergeDevice(devices, candidate, origins, origin) {
+  const isPossible = (device) => !haveDifferentMacs(origins.get(device), origin);
+  const isSameId = (device) => {
+    const { mac, file } = origins.get(device);
+    return device.id === candidate.id && !isOtherDevice({ ...device, mac }, candidate, Boolean(file && origin.file && file !== origin.file));
+  };
+  // Local configuration belongs exclusively to the latest snapshot.
+  const self = devices.find((device) => device.id === "device:self");
+  if (candidate.id === "device:self") return { device: self, certain: Boolean(self) };
+  const identified = devices.find(isSameId) ?? (origin.mac ? devices.find((device) => device.mac === origin.mac) : null);
+  const current = identified
+    ?? (origin.mac ? devices.find((device) => origins.get(device).mac === origin.mac) : null)
     ?? devices.find((device) => sharesAddress(device, candidate) && isPossible(device));
+  const certain = Boolean(identified);
+  if (current && current === self) return { device: self, certain };
+  if (!current) {
+    const isUsed = devices.some((device) => device.id === candidate.id);
+    return addDevice(devices, isUsed ? { ...candidate, id: ownDeviceId(candidate) } : candidate, origins, origin);
+  }
+  origins.set(current, { mac: origins.get(current).mac ?? origin.mac, file: origins.get(current).file ?? origin.file });
+  current.addresses = unique([...(current.addresses ?? []), ...(candidate.addresses ?? [])]);
+  current.evidenceIds = unique([...(current.evidenceIds ?? []), ...(candidate.evidenceIds ?? [])]);
+  current.sourceKinds = unique([current.source, ...(current.sourceKinds ?? []), candidate.source, ...(candidate.sourceKinds ?? [])].filter(Boolean));
+  for (const field of ["name", "manufacturer", "model", "os"]) current[field] ||= candidate[field] ?? null;
+  if ((current.role ?? "host") === "host" && candidate.role && candidate.role !== "host") current.role = candidate.role;
+  if (confidenceRank(candidate.identityConfidence) > confidenceRank(current.identityConfidence)) {
+    current.identityConfidence = candidate.identityConfidence;
+  }
+  return { device: current, certain };
 }
 
 function cloneDevice(device) {
