@@ -343,6 +343,9 @@ test("[INV-04, EXT-06] a device that only an earlier export contained disappears
     const reused = { ...answered, devices: [...deep.devices, device("phone", last, 11)] };
     assert.deepEqual(ids(reused, passive), ["device:switch", "device:polled", "device:phone"]);
   }
+  // Only an address that answered counts, not a further one that another device has now.
+  const twoAddresses = { ...answered, devices: [{ ...device("ap", 11, 11, 12), source: "controller-export" }] };
+  assert.deepEqual(ids(twoAddresses, withUnresolved(snapshot("2", "passive", { devices: [device("laptop", 21, 12)] }))), ["device:laptop", "device:ap"]);
   // Two exports gave the address to different devices, so the response does not show which one exists.
   const claimed = { ...answered, devices: [...deep.devices, { ...device("rival", 31, 11), source: "controller-export" }] };
   assert.deepEqual(ids(claimed, passive), ["device:switch", "device:polled"]);
@@ -364,8 +367,13 @@ test("[INV-04, EXT-06] an unresolved link can use a device that only a response 
   const scan = { method: "icmp-echo", cidr: "192.168.50.0/24", probes: [{ address: "192.168.50.20", result: "response", observedAt: "2026-08-22T00:01:00.000Z", evidenceId: "evidence:1" }] };
   const answered = snapshot("1", "standard", { devices: [], scan });
   const byAddress = { ...uplink("switch", "ap"), target: "device:ip:192.168.50.20" };
-  const summary = (before, devices) => buildInventory(composeCurrentSnapshot([...before, withUnresolved(snapshot("2", "passive", { devices: [device("switch", 10, 10), ...devices] }), [byAddress])]))
-    .links.map((link) => [link.source, link.target]);
+  const summary = (before, devices) => {
+    const current = composeCurrentSnapshot([...before, withUnresolved(snapshot("2", "passive", { devices: [device("switch", 10, 10), ...devices] }), [byAddress])]);
+    const { links } = buildInventory(current);
+    // The composed snapshot is also exported, so it has no link that the inventory cannot show.
+    assert.equal(current.explicitLinks.length, links.length);
+    return links.map((link) => [link.source, link.target]);
+  };
   assert.deepEqual(summary([answered], []), [["device:switch", "device:ip:192.168.50.20"]]);
   assert.deepEqual(summary([snapshot("1", "standard", { devices: [], scan: { ...scan, probes: [] } })], []), []);
   // Another device has the id that the response would get.

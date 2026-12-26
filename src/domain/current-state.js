@@ -47,9 +47,11 @@ export function composeCurrentSnapshot(snapshots = []) {
   const responding = new Set(responses.map((response) => JSON.stringify([response.snapshotId, response.address])));
   // A response comes from the device that something else than an export found at the address, if there is one.
   // It confirms no exported device if several with different MAC addresses have the address.
-  const isUnconfirmed = (snapshot, device) => isOnlyExported(device)
+  // Neither does a response from an address that one of the devices in `newer` has now.
+  const isUnconfirmed = (snapshot, device, newer = []) => isOnlyExported(device)
     && !device.addresses?.some((address) => responding.has(JSON.stringify([snapshot.id, address]))
-      && !snapshot.devices.some((other) => (!isOnlyExported(other) || haveDifferentMacs(other, device)) && other.addresses?.includes(address)));
+      && !snapshot.devices.some((other) => (!isOnlyExported(other) || haveDifferentMacs(other, device)) && other.addresses?.includes(address))
+      && !newer.some((other) => other.addresses.includes(address)));
   const { devices, currentIds } = mergeDevices([...new Set([base, facts, ...newestFirst].filter(Boolean))], withExports, isUnconfirmed);
   const discovery = {
     ...(base.discovery ?? {}),
@@ -176,7 +178,8 @@ function composeLinks({ history, facts, deep, devices, currentIds, isUnconfirmed
     }
   }
   // buildInventory() adds a device with such an id for a response from an unknown address.
-  const respondingIds = new Set(responses.map(({ address }) => `device:ip:${address}`));
+  const knownAddresses = new Set(devices.flatMap((device) => device.addresses));
+  const respondingIds = new Set(responses.filter(({ address }) => !knownAddresses.has(address)).map(({ address }) => `device:ip:${address}`));
   const earlierId = (id) => {
     const newest = found.get(id);
     if (newest === null) return null;
@@ -225,8 +228,7 @@ function mergeDevices(snapshots, withExports, isUnconfirmed) {
     for (const candidate of stampedDevices(snapshot)) {
       const mac = normalizeMac(candidate.mac);
       const origin = { ownMac: mac, mac, file: candidate.source === "controller-export" ? exportOf(candidate)?.source : undefined };
-      const isGone = !withExports.has(snapshot) && isOnlyExported(candidate)
-        && (isUnconfirmed(snapshot, candidate) || newer.some((item) => item.addresses.some((address) => candidate.addresses.includes(address))));
+      const isGone = !withExports.has(snapshot) && isUnconfirmed(snapshot, candidate, newer);
       const { device, certain } = index === 0 ? addDevice(devices, candidate, origins, origin) : mergeDevice(devices, newer, candidate, origins, origin, isGone);
       if (!device) {
         gone.push(candidate.id);

@@ -338,15 +338,40 @@ test("[EXT-14] SNMP links start at the local device when an exported device clai
     cidr: "192.168.44.0/30",
     allowedCIDRs: ["192.168.44.0/30"],
     reverseLookup: async () => [],
-    controllerCollector: async () => ({ devices: [record("device:other", 30, [2]), record("device:ap", 11, [11]), record("device:twice", 12, [12], { model: "first" }), record("device:twice", 12, [12], { model: "last" })], links: [], services: [], evidence: [], warnings: [] }),
+    controllerCollector: async () => ({ devices: [record("device:other", 30, [2]), record("device:ap", 11, [11]), record("device:neighbor", 13, [13]), record("device:twice", 12, [12], { model: "first" }), record("device:twice", 12, [12], { model: "last" })], links: [], services: [], evidence: [], warnings: [] }),
     discoveryCollector: async () => ({ mdns: [], ssdp: [], evidence: [], warnings: [] }),
     snmpTargets: [{ host: "192.168.44.2", user: "fixture", level: "noAuthNoPriv" }],
-    snmpCollector: async () => ({ observations: [{ target: "192.168.44.2", fdb: [{ mac: "02:00:00:00:00:11", interfaceIndex: 1 }], evidenceIds: [] }, { target: "192.168.44.12", name: "switch", evidenceIds: [] }], evidence: [], warnings: [] }),
+    snmpCollector: async () => ({ observations: [{ target: "192.168.44.2", fdb: [{ mac: "02:00:00:00:00:11", interfaceIndex: 1 }], lldp: [{ chassisId: "02:00:00:00:00:13", portId: "1" }], evidenceIds: [] }, { target: "192.168.44.12", name: "switch", evidenceIds: [] }], evidence: [], warnings: [] }),
   });
   assert.deepEqual(snapshot.devices.filter((device) => device.id === "device:twice").map((device) => device.name), ["switch"]);
-  // The forwarding table found this device too, so it does not depend on the export only.
-  assert.deepEqual(snapshot.devices.find((device) => device.id === "device:ap").sourceKinds, ["snmpv3"]);
-  assert.deepEqual(snapshot.explicitLinks.map((item) => [item.source, item.target]), [["device:mac:00:11:22:33:44:02", "device:ap"]]);
+  // The switch found these devices too, so they do not depend on the export only.
+  for (const id of ["device:ap", "device:neighbor"]) assert.deepEqual(snapshot.devices.find((device) => device.id === id).sourceKinds, ["snmpv3"]);
+  assert.deepEqual(snapshot.explicitLinks.map((item) => [item.relation, item.source, item.target]), [["lldp-neighbor", "device:mac:00:11:22:33:44:02", "device:neighbor"], ["forwarding-table", "device:mac:00:11:22:33:44:02", "device:ap"]]);
+});
+
+test("[EXT-14] SNMP confirms no exported device if several have the IP address", async () => {
+  const collect = async (neighbors, devices) => {
+    const snapshot = await collectNetwork({
+      ...PASSIVE,
+      profile: "deep",
+      cidr: "192.168.44.0/30",
+      allowedCIDRs: ["192.168.44.0/30"],
+      reverseLookup: async () => [],
+      runner: (command, args) => args.includes("neigh") ? { stdout: JSON.stringify(neighbors), stderr: "" } : fixtureRunner(command, args),
+      controllerCollector: async () => ({ devices, links: [], services: [], evidence: [], warnings: [] }),
+      discoveryCollector: async () => ({ mdns: [], ssdp: [], evidence: [], warnings: [] }),
+      snmpTargets: [{ host: "192.168.44.12", user: "fixture", level: "noAuthNoPriv" }],
+      snmpCollector: async () => ({ observations: [{ target: "192.168.44.12", name: "switch", fdb: [{ mac: "02:00:00:00:00:11", interfaceIndex: 1 }], evidenceIds: [] }], evidence: [], warnings: [] }),
+    });
+    return [snapshot.devices.filter((device) => device.sourceKinds?.includes("snmpv3")).map((device) => device.id), snapshot.explicitLinks.map((item) => [item.source, item.target])];
+  };
+  const ap = record("ap", 11, [11]);
+  const [first, second, unknown] = [record("first", 30, [12]), record("second", 31, [12]), record("unknown", null, [12])];
+  for (const devices of [[first, second, ap], [first, second, unknown, ap]]) assert.deepEqual(await collect([], devices), [[], []]);
+  // Without two MAC addresses, the records can describe one device.
+  assert.deepEqual(await collect([], [first, unknown, ap]), [["unknown", "ap"], [["unknown", "ap"]]]);
+  const local = "device:mac:02:00:00:00:00:40";
+  assert.deepEqual(await collect([neighbor(40, 12)], [first, second, ap]), [[local, "ap"], [[local, "ap"]]]);
 });
 
 test("[EXT-06, EXT-14] controller exports can use the same id for different devices", async () => {

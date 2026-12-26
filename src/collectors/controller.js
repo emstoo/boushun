@@ -25,7 +25,7 @@ export async function collectControllerSnapshots(paths, observedAt, previousExpo
       warnings.push(`Controller export ${filePath}: ${readFailure(error)}${previous ? "; the content of the last successful read is used" : ""}`);
       if (!previous) continue;
       // The database can be imported, so its evidence is checked like a file.
-      record = { ...previous, raw: normalizeControllerDocument(previous.raw, filePath, []) };
+      record = { ...previous, raw: normalizeControllerDocument(previous.raw, filePath, warnings) };
     }
     evidence.push(record);
     const withEvidence = (item) => ({ ...item, evidenceIds: [...new Set([...(item.evidenceIds ?? []), record.id])] });

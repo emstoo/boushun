@@ -294,6 +294,9 @@ function applySnmp(snapshot, observations) {
   for (const observation of observations) {
     const source = devicesByAddress.get(observation.target);
     if (!source) continue;
+    // Exports can give the address to different devices. Then nothing shows which one answered.
+    const claimants = isExported(source) ? devices.filter((device) => device.addresses.includes(observation.target)) : [];
+    if (claimants.some((left) => claimants.some((right) => haveDifferentMacs(left, right)))) continue;
     source.name = observation.name || source.name;
     source.role = source.role === "gateway" ? "gateway" : "switch";
     source.model ||= observation.description;
