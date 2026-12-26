@@ -149,6 +149,11 @@ function applyController(snapshot, controller) {
   const exportOf = exportLookup(controller.evidence);
   const fileOf = (item) => exportOf(item)?.source;
   const generatedIds = controller.devices.map(ownDeviceId);
+  // What is known about each exported device, also from the local device that it matches.
+  const known = controller.devices.map((input) => {
+    const local = byMac.get(normalizeMac(input.mac)) ?? firstByAddress(localDevices, input, controller.devices);
+    return local ? { mac: normalizeMac(input.mac) ?? local.mac, addresses: [...(input.addresses ?? []), ...local.addresses] } : input;
+  });
   const exported = [];
   controller.devices.forEach((input) => {
     const sameMac = byMac.get(normalizeMac(input.mac));
@@ -168,10 +173,10 @@ function applyController(snapshot, controller) {
       }
       existing.evidenceIds = [...new Set([...existing.evidenceIds, ...(input.evidenceIds ?? [])])];
       existing.sourceKinds = [...new Set([...(existing.sourceKinds ?? []), "controller-export"] )];
-    } else if (input.mac || input.addresses?.length) {
+    } else if (normalizeMac(input.mac) || input.addresses?.length) {
       const shared = localDevices.some((other) => other.id === input.id)
         || controller.devices.some((other, position) => generatedIds[position] === input.id && isOtherDevice(other, input, true))
-        || controller.devices.some((other) => other.id === input.id && isOtherDevice(input, other, fileOf(input) !== fileOf(other)));
+        || controller.devices.some((other, position) => other.id === input.id && isOtherDevice(input, known[position], fileOf(input) !== fileOf(other)));
       device = {
         // If several devices have one id, none keeps it. Otherwise names and merges saved for one could apply to another.
         id: shared ? unusedDeviceId(input, snapshot.devices) : input.id ?? ownDeviceId(input),

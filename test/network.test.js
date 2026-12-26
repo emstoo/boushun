@@ -236,6 +236,21 @@ test("[EXT-06, INV-04] a MAC address that only means unknown does not identify a
     const known = "device:mac:02:00:00:00:00:20";
     assert.equal(result.devices.find((device) => device.id === known).name, "Camera");
     assert.deepEqual(result.links, [["x", "sw", known], ["y", "sw", "cam2"]]);
+    // Without an IP address, only the id is left.
+    const byId = (neighbors) => collectWithController(neighbors, [record("sw", 10), record(known, null, undefined, { mac })], [link("x", "sw", known)]);
+    assert.deepEqual((await byId([neighbor(20, 2)])).links, [["x", "sw", known]]);
+    assert.deepEqual((await byId([])).unresolved, [["x", "sw", known]]);
+  }
+});
+
+test("[EXT-06] no device keeps an id that another export uses for a local device", async () => {
+  const second = { evidenceIds: ["evidence:second"] };
+  for (const [first, other, id] of [
+    [record("ap", null, [2]), record("ap", 30, [2], second), "device:mac:02:00:00:00:00:30"],
+    [record("ap", 20), record("ap", null, [40], second), "device:ip:192.168.44.40"],
+  ]) {
+    const { devices } = await collectWithController([neighbor(20, 2)], [first, other], []);
+    assert.deepEqual(devices.map((device) => device.id), ["device:mac:02:00:00:00:00:20", "device:self", id]);
   }
 });
 

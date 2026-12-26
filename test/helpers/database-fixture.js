@@ -34,6 +34,7 @@ export function completeSnapshot(id, minute) {
     ],
     evidence: demo.evidence.filter((item) => item.id === evidenceIds[0]),
     explicitLinks: [{ ...demo.explicitLinks[0], target: self.id, addresses: self.addresses }],
+    unresolvedLinks: [{ ...demo.explicitLinks[0], id: "link:unresolved", target: "device:unknown" }],
     scan: { ...demo.scan, method: "icmp-echo", probes: demo.scan.probes.slice(0, 1) },
     tcpServices: { ...demo.tcpServices, preset: "lan-common", customPorts: "", endpoints: demo.tcpServices.endpoints.slice(0, 1) },
     udpServices: { ...demo.udpServices, preset: "safe-common", customPorts: "", endpoints: demo.udpServices.endpoints.slice(0, 1), uncertainEndpoints: demo.udpServices.uncertainEndpoints.slice(0, 1) },

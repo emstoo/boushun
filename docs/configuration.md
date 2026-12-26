@@ -81,7 +81,7 @@ A link connects two devices by `id` and follows a device that is combined with a
 
 The optional link `id` keeps a link apart from others in the file. Without it, a link is identified by the file path, `source`, `target`, `layer`, and `relation`, so regenerating the file does not create a new link. Give parallel links with the same values their own `id`, because their order in the file identifies them otherwise. A link that is removed from the file disappears with the next scan that reads it.
 
-If a file cannot be read, the scan warns and uses the content of the last successful read in the stored history, as if the file had not changed. This also applies to a deleted file; to remove its devices and links, remove its path from `BOUSHUN_CONTROLLER_SNAPSHOT_PATHS`. They then disappear with the next scan, except for devices that another source also found. Until the file can be read again, a device without `mac` can be matched to a different device that got its IP address in the meantime.
+If a file cannot be read, the scan warns and uses the content of the last successful read in the stored history, as if the file had not changed. This also applies to a deleted file; to remove its devices and links, remove its path from `BOUSHUN_CONTROLLER_SNAPSHOT_PATHS`. They then disappear with the next scan other than a local refresh, except for devices that another source also found. Until the file can be read again, a device without `mac` can be matched to a different device that got its IP address in the meantime.
 
 If a file is not valid JSON, the warning names the file but never quotes its content.
 

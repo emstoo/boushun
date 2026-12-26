@@ -44,7 +44,10 @@ export function composeCurrentSnapshot(snapshots = []) {
   const newestFirst = [icmp, deep, ...respondingSnapshots].filter(Boolean).sort((left, right) => history.indexOf(right) - history.indexOf(left));
   // Each scan of the current release has all controller exports, so a device that only an earlier export contained is gone.
   const withExports = new Set(facts?.unresolvedLinks ? [base, facts] : history);
-  const { devices, currentIds } = mergeDevices([...new Set([base, facts, ...newestFirst].filter(Boolean))], withExports);
+  const responding = new Set(responses.map((response) => JSON.stringify([response.snapshotId, response.address])));
+  const isUnconfirmed = (snapshot, device) => isOnlyExported(device)
+    && !device.addresses?.some((address) => responding.has(JSON.stringify([snapshot.id, address])));
+  const { devices, currentIds } = mergeDevices([...new Set([base, facts, ...newestFirst].filter(Boolean))], withExports, isUnconfirmed);
   const discovery = {
     ...(base.discovery ?? {}),
     dhcp: facts?.discovery?.dhcp ?? [],
@@ -53,7 +56,7 @@ export function composeCurrentSnapshot(snapshots = []) {
   };
   const sources = composeSources({ base, facts, icmp, deep, tcp, udp });
   const evidence = uniqueById(selected.flatMap((snapshot) => snapshot.evidence ?? []));
-  const explicitLinks = composeLinks({ history, facts, deep, devices, currentIds });
+  const explicitLinks = composeLinks({ history, facts, deep, devices, currentIds, isUnconfirmed });
   const warnings = [...new Set(selected.flatMap((snapshot) => (snapshot.warnings ?? [])
     .filter((warning) => withExports.has(snapshot) || !String(warning).startsWith("Controller export "))))];
 
@@ -151,7 +154,7 @@ function composeSummary(summary, icmp, tcp, udp) {
  * Combines the links of the newest facts, which contain all controller exports,
  * with the SNMP links of the last deep scan.
  */
-function composeLinks({ history, facts, deep, devices, currentIds }) {
+function composeLinks({ history, facts, deep, devices, currentIds, isUnconfirmed }) {
   if (!facts) return [];
   const idIn = (snapshot, id) => currentIds.get(snapshot).has(id) ? currentIds.get(snapshot).get(id) : id;
   const linksOf = (snapshot) => (snapshot.explicitLinks ?? []).map((link) => ({ ...link, source: idIn(snapshot, link.source), target: idIn(snapshot, link.target) }));
@@ -161,7 +164,7 @@ function composeLinks({ history, facts, deep, devices, currentIds }) {
   const current = new Map();
   for (const snapshot of wanted.size ? history : []) {
     for (const device of snapshot.devices ?? []) {
-      if (!wanted.has(device.id) || isOnlyExported(device)) continue;
+      if (!wanted.has(device.id) || isUnconfirmed(snapshot, device)) continue;
       found.set(device.id, device);
       if (currentIds.has(snapshot)) current.set(device.id, { snapshot, device });
     }
@@ -169,10 +172,12 @@ function composeLinks({ history, facts, deep, devices, currentIds }) {
   const earlierId = (id) => {
     if (!found.has(id)) return null;
     const newest = found.get(id);
+    const mac = normalizeMac(newest.mac);
+    const sameMac = mac ? devices.find((item) => normalizeMac(item.mac) === mac) : null;
+    if (sameMac) return sameMac.id;
     // The current state contains only some of the scans, so the device can be missing in it.
     const { snapshot, device } = current.get(id) ?? {};
-    if (snapshot && !haveDifferentMacs(device, newest)) return currentIds.get(snapshot).get(id);
-    return newest.mac ? devices.find((item) => item.mac === newest.mac)?.id ?? null : null;
+    return snapshot && !haveDifferentMacs(device, newest) ? currentIds.get(snapshot).get(id) : null;
   };
   const factsId = (id) => currentIds.get(facts).has(id) ? currentIds.get(facts).get(id) : earlierId(id);
   const links = [...linksOf(facts), ...(facts.unresolvedLinks ?? []).map((link) => ({ ...link, source: factsId(link.source), target: factsId(link.target) }))];
@@ -194,9 +199,10 @@ function composeLinks({ history, facts, deep, devices, currentIds }) {
  * Combines the devices of several scans, starting with the newest. `currentIds`
  * has the id in the current state for each device id of each scan. It is null if
  * only an IP address connects the devices, because that can have moved since.
- * Only the scans in `withExports` add devices that nothing but an export contained.
+ * Outside of the scans in `withExports`, a device of an export is gone unless the
+ * scan confirmed it, and it is never combined with another one by IP address.
  */
-function mergeDevices(snapshots, withExports) {
+function mergeDevices(snapshots, withExports, isUnconfirmed) {
   const devices = [];
   const currentIds = new Map();
   // The MAC address and export file of each device, also if it got them from another scan. `ownMac` is only its own one.
@@ -209,7 +215,9 @@ function mergeDevices(snapshots, withExports) {
     for (const candidate of stampedDevices(snapshot)) {
       const mac = normalizeMac(candidate.mac);
       const origin = { ownMac: mac, mac, file: candidate.source === "controller-export" ? exportOf(candidate)?.source : undefined };
-      const { device, certain } = index === 0 ? addDevice(devices, candidate, origins, origin) : mergeDevice(devices, newer, candidate, origins, origin, withExports.has(snapshot));
+      const isGone = !withExports.has(snapshot) && isOnlyExported(candidate)
+        && (isUnconfirmed(snapshot, candidate) || newer.some((item) => item.addresses.some((address) => candidate.addresses.includes(address))));
+      const { device, certain } = index === 0 ? addDevice(devices, candidate, origins, origin) : mergeDevice(devices, newer, candidate, origins, origin, isGone);
       const id = certain ? device.id : null;
       // Releases up to v0.2.1 could store different devices with the same id.
       ids.set(candidate.id, !ids.has(candidate.id) || ids.get(candidate.id) === id ? id : null);
@@ -230,7 +238,7 @@ function addDevice(devices, candidate, origins, origin) {
  * of its own. `newer` has the devices of the scans after it. Only these are
  * matched by IP address, because the scan itself kept its devices separate.
  */
-function mergeDevice(devices, newer, candidate, origins, origin, addsExported) {
+function mergeDevice(devices, newer, candidate, origins, origin, isGone) {
   const isPossible = (device) => !haveDifferentMacs(origins.get(device), origin);
   const isSameId = (device) => {
     const { mac, file } = origins.get(device);
@@ -241,13 +249,13 @@ function mergeDevice(devices, newer, candidate, origins, origin, addsExported) {
   if (candidate.id === "device:self") return { device: self, certain: Boolean(self) };
   const sameMac = origin.mac ? devices.filter((device) => origins.get(device).ownMac === origin.mac) : [];
   const identified = sameMac.find((device) => device.id === candidate.id) ?? sameMac[0] ?? devices.find(isSameId);
+  if (!identified && isGone) return { certain: false };
   const current = identified
     ?? (origin.mac ? devices.find((device) => origins.get(device).mac === origin.mac) : null)
     ?? newer.find((device) => sharesAddress(device, candidate) && isPossible(device));
   const certain = Boolean(identified);
   if (current && current === self) return { device: self, certain };
   if (!current) {
-    if (!addsExported && isOnlyExported(candidate)) return { certain: false };
     const isUsed = devices.some((device) => device.id === candidate.id);
     return addDevice(devices, isUsed ? { ...candidate, id: unusedDeviceId(candidate, devices) } : candidate, origins, origin);
   }
