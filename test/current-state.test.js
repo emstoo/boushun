@@ -251,7 +251,7 @@ function exported(id, profile, digest, devices, links, stored = links) {
 }
 
 /** Marks a snapshot as one of the current release, which stores the links whose devices the scan did not find. */
-const withUnresolved = (item, links = []) => ({ ...item, unresolvedLinks: links.map((link) => ({ id: `link:${link.label}`, ...link, evidenceIds: [item.evidence[0]?.id] })) });
+const withUnresolved = (item, links = []) => ({ ...item, unresolvedLinks: links.map((link) => ({ id: `link:${link.label}`, ...link, evidenceIds: [item.evidence?.[0]?.id] })) });
 
 test("[INV-04, EXT-06] the newest scan replaces the controller links of the last deep scan", () => {
   const devices = [device("switch", 10, 10), device("ap", 11, 11), device("camera", 12, 12)];
@@ -292,9 +292,41 @@ test("[INV-04, EXT-06] an unresolved link uses only local devices of earlier sca
   assert.deepEqual(linkSummary([deepWith(sw), later([sw])]), []);
   // Only the IP address is the same, so the device can be another one.
   assert.deepEqual(linkSummary([deepWith(sw, device("ap", null, 11)), later([sw, device("other", 21, 11)])]), []);
+  // An earlier passive scan is enough if the current state has the device.
+  const seen = snapshot("0", "passive", { devices: [device("ap", 11, 11)] });
+  assert.deepEqual(linkSummary([seen, deepWith(sw), later([sw, device("exported", 11, 12)])]), [["x", "device:switch", "device:exported"]]);
+  assert.deepEqual(linkSummary([seen, deepWith(sw), later([sw])]), []);
+  // The newest scan that found the id decides.
+  assert.deepEqual(linkSummary([snapshot("0", "passive", { devices: [device("ap", 21, 21)] }), seen, later([sw, device("a", 21, 21), device("b", 11, 11)])]), [["x", "device:switch", "device:b"]]);
+  // The newest scan has the device, but a later local refresh shows its address at the scanner.
+  const refreshed = snapshot("3", "local", { devices: [device("self", "01", 11)] });
+  assert.deepEqual(linkSummary([deepWith(sw, device("ap", 11, 11)), later([sw, { ...device("ap", null, 11), source: "controller-export" }]), refreshed]), []);
+  // The id is certain also without a MAC address if no newer scan found the address elsewhere.
+  assert.deepEqual(linkSummary([deepWith(sw, device("ap", null, 11)), later([sw])]), [["x", "device:switch", "device:ap"]]);
   // The export no longer contains this device, so its id means nothing.
   const onlyExported = { ...device("ap", 11, 11), source: "controller-export" };
   assert.deepEqual(linkSummary([deepWith(sw, onlyExported), later([sw])]), []);
+  assert.deepEqual(linkSummary([deepWith(sw, onlyExported), later([sw, device("local", 11, 11)])]), []);
+});
+
+test("[INV-04, EXT-06] a device that only an earlier export contained disappears with the next scan", () => {
+  const onlyExported = { ...device("ap", 11, 11), source: "controller-export" };
+  const deep = snapshot("1", "deep", { devices: [device("switch", 10, 10), onlyExported, { ...device("polled", 12, 12), source: "controller-export", sourceKinds: ["snmpv3"] }] });
+  const ids = (...snapshots) => composeCurrentSnapshot(snapshots).devices.map((item) => item.id);
+  const passive = withUnresolved(snapshot("2", "passive", { devices: [] }));
+  assert.deepEqual(ids(deep, passive), ["device:switch", "device:polled"]);
+  // Scans of earlier releases and scans that read the export still contain it.
+  assert.ok(ids(deep, snapshot("2", "passive", { devices: [] })).includes("device:ap"));
+  assert.ok(ids(deep, withUnresolved(snapshot("2", "passive", { devices: [onlyExported] })), snapshot("3", "local", { devices: [device("self", "01", 1)] })).includes("device:ap"));
+});
+
+test("[INV-04] a device that gets another id in the current state never gets the id of a different device", () => {
+  const current = composeCurrentSnapshot([
+    snapshot("1", "deep", { devices: [device("ap", 20, 20)] }),
+    snapshot("2", "passive", { devices: [device("ap", 30, 30), { ...device("x", 40, 40), id: "device:mac:02:00:00:00:00:20" }] }),
+  ]);
+  assert.equal(new Set(current.devices.map((item) => item.id)).size, 3);
+  assert.equal(buildInventory(current).interfaces.length, 3);
 });
 
 test("[INV-04, EXT-06] devices of two exports with the same id stay separate between scans", () => {
@@ -316,6 +348,25 @@ test("[INV-04] scans with the same id are combined like other scans, and the new
   const passive = snapshot("1", "passive", { devices: [{ ...device("ap", 11, 11), name: "new" }] });
   assert.deepEqual(linkSummary([deep, passive]), [["x", "device:switch", "device:ap"]]);
   assert.deepEqual(composeCurrentSnapshot([deep, passive]).devices.map((item) => [item.id, item.name ?? null]), [["device:ap", "new"], ["device:switch", null]]);
+});
+
+test("[INV-04, EXT-06] a local refresh does not combine devices that the last passive scan kept separate", () => {
+  const passive = snapshot("1", "passive", {
+    devices: [device("switch", 10, 10), device("stack-1", null, 20), device("stack-2", null, 20), device("ap", 21, 20)],
+    explicitLinks: ["stack-1", "stack-2", "ap"].map((name) => uplink("switch", name, { id: `link:${name}`, label: name })),
+  });
+  const local = snapshot("2", "local", { devices: [device("self", "01", 1)] });
+  assert.equal(linkSummary([passive]).length, 3);
+  assert.deepEqual(linkSummary([passive, local]), linkSummary([passive]));
+});
+
+test("[INV-04] an IP address that moved belongs to the device that the newest scan found at it", () => {
+  const current = composeCurrentSnapshot([
+    snapshot("1", "deep", { devices: [device("phone", 20, 20, 25)] }),
+    snapshot("2", "passive", { devices: [device("phone", 20, 21), device("laptop", 30, 20)] }),
+  ]);
+  const owners = buildInventory(current).ipAssignments.map((item) => [item.address, item.deviceId]);
+  assert.deepEqual(owners.sort(), [["192.168.50.20", "device:laptop"], ["192.168.50.21", "device:phone"], ["192.168.50.25", "device:phone"]]);
 });
 
 test("[INV-04] a device without a MAC address in the newest scan is not split by its earlier address", () => {

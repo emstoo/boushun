@@ -153,13 +153,15 @@ function applyController(snapshot, controller) {
   controller.devices.forEach((input, index) => {
     const sameMac = byMac.get(normalizeMac(input.mac));
     const existing = sameMac ?? firstByAddress(localDevices, input, controller.devices);
+    // The first local device with one of the addresses can be another one.
+    const identified = !existing || sameMac || existing.id === input.id || deviceByAddress(localDevices, input) === existing;
     let device = existing;
     if (existing) {
       existing.name = input.name || existing.name;
       existing.role = input.role || existing.role;
       existing.manufacturer = input.manufacturer || existing.manufacturer;
       existing.model = input.model || existing.model;
-      if (!existing.mac && normalizeMac(input.mac)) {
+      if (identified && !existing.mac && normalizeMac(input.mac)) {
         existing.mac = normalizeMac(input.mac);
         byMac.set(existing.mac, existing);
       }
@@ -168,7 +170,7 @@ function applyController(snapshot, controller) {
     } else if (input.mac || input.addresses?.length) {
       const later = controller.devices.slice(index + 1);
       const shared = localDevices.some((other) => other.id === input.id)
-        || controller.devices.some((other, position) => generatedIds[position] === input.id && haveDifferentMacs(other, input))
+        || controller.devices.some((other, position) => generatedIds[position] === input.id && isOtherDevice(other, input, true))
         || later.some((other) => other.id === input.id && isOtherDevice(input, other, fileOf(input) !== fileOf(other)));
       device = {
         // The last device with an id keeps it, whichever devices local collection found.
@@ -185,13 +187,13 @@ function applyController(snapshot, controller) {
       };
       snapshot.devices.push(device);
     }
-    if ((input.id ?? null) === null) return;
+    const id = input.id ?? (existing ? null : device?.id ?? null);
+    if (id === null) return;
     // Without an address, only the id itself can name a local device.
-    device ??= localDevices.find((item) => item.id === input.id);
-    const identified = !existing || sameMac || existing.id === input.id || deviceByAddress(localDevices, input) === existing;
-    exported.push({ id: input.id, file: fileOf(input), deviceId: device && identified ? device.id : null });
+    device ??= localDevices.find((item) => item.id === id);
+    exported.push({ id, file: fileOf(input), deviceId: identified ? device?.id : null });
   });
-  const { resolved, unresolved } = resolveLinks(controller.links, exported, snapshot.devices, localDevices, fileOf);
+  const { resolved, unresolved } = resolveLinks(controller.links, exported, snapshot.devices, fileOf);
   snapshot.explicitLinks = [...(snapshot.explicitLinks ?? []), ...resolved];
   // The device can still be known from an earlier scan, so composeCurrentSnapshot() looks for it.
   snapshot.unresolvedLinks = unresolved;
@@ -215,17 +217,18 @@ function firstByAddress(localDevices, input, exportedDevices) {
  * local device. A link is dropped if this leads to several devices or to one
  * that could not be identified, and it stays unresolved if the scan found none.
  */
-function resolveLinks(links, exported, devices, localDevices, fileOf) {
-  const localIds = new Set(localDevices.map((device) => device.id));
+function resolveLinks(links, exported, devices, fileOf) {
   const deviceIds = new Set(devices.map((device) => device.id));
   const resolve = (link, id) => {
     if ((id ?? null) === null) return null;
     const declared = exported.filter((item) => item.id === id);
     const sameFile = declared.filter((item) => item.file === fileOf(link));
     const ids = new Set((sameFile.length ? sameFile : declared).map((item) => item.deviceId));
-    if (!sameFile.length && localIds.has(id)) ids.add(id);
-    if (!ids.size) return deviceIds.has(id) ? id : undefined;
-    return ids.size === 1 ? [...ids][0] : null;
+    if (!sameFile.length && deviceIds.has(id)) ids.add(id);
+    if (ids.size > 1) return null;
+    const [deviceId] = ids;
+    // The file declares a device that the scan did not find, but another device has its id.
+    return deviceId === undefined && deviceIds.has(id) ? null : deviceId;
   };
   const resolved = [];
   const unresolved = [];
@@ -233,11 +236,11 @@ function resolveLinks(links, exported, devices, localDevices, fileOf) {
     const [source, target] = [resolve(link, link.source), resolve(link, link.target)];
     if (source === null || target === null) continue;
     // Two exported devices can match the same local device.
-    if (source === target && link.source !== link.target) continue;
+    if (source !== undefined && source === target && link.source !== link.target) continue;
     const list = source === undefined || target === undefined ? unresolved : resolved;
     list.push({ ...link, source: source ?? link.source, target: target ?? link.target });
   }
-  const connects = (link) => JSON.stringify([link.source, link.target].sort());
+  const connects = (link) => JSON.stringify([[link.source, link.target].sort(), link.layer, link.relation]);
   const withOwnIds = (list) => list.map((link) => [...resolved, ...unresolved]
     .some((other) => other.id === link.id && fileOf(other) !== fileOf(link) && connects(other) !== connects(link))
     ? { ...link, id: linkIdInFile(link, fileOf(link)) } : link);

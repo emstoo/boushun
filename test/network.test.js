@@ -151,6 +151,10 @@ test("[EXT-06, EXT-14] a controller link does not follow an IP address that does
     record("device:mac:02:00:00:00:00:20", null, [3]),
   ], ["behind", "two-devices", "both-addresses", "with-ipv6", "mac:02:00:00:00:00:20"].map((name) => link(name, "device:switch", `device:${name}`)));
 
+  assert.deepEqual(result.unresolved, []);
+  // A record without an id does not change what the id of the local device means.
+  const known = "device:mac:02:00:00:00:00:20";
+  assert.deepEqual((await collectWithController(neighbors, [record("sw", 10), record(undefined, null, [3])], [link("x", "sw", known)])).links, [["x", "sw", known]]);
   assert.deepEqual(result.links, [
     ["both-addresses", "device:switch", "device:mac:02:00:00:00:00:20"],
     ["with-ipv6", "device:switch", "device:mac:02:00:00:00:00:22"],
@@ -188,6 +192,10 @@ test("[EXT-06] an exported device does not take over the id or the missing MAC a
   // Two MAC addresses at one address: nothing shows which one the local device has.
   const two = await collectWithController([withoutMac], [record("a", 30, [2]), record("c", 31, [2]), record("b", 10)], [link("x", "a", "b"), link("y", "c", "b")]);
   assert.deepEqual(two.links, [["x", "a", "b"], ["y", "c", "b"]]);
+  // One exported device at two local ones: its MAC address does not say which of them it is, also for the next record.
+  const split = await collectWithController([withoutMac, { ...withoutMac, dst: "192.168.44.3" }], [record("a", 30, [2, 3]), record("same", 30, [2, 3]), record("b", 10)], [link("x", "a", "b"), link("y", "same", "b")]);
+  assert.deepEqual([split.links, split.unresolved], [[], []]);
+  assert.deepEqual(split.devices.map((device) => device.mac), [undefined, undefined, "00:11:22:33:44:01", "02:00:00:00:00:10"].map((mac) => mac ?? null));
 });
 
 test("[EXT-06] an exported id that is generated for another device does not combine the two", async () => {
@@ -198,6 +206,14 @@ test("[EXT-06] an exported id that is generated for another device does not comb
   ], [link("first", "ap", "sw"), link("third", mac(12), "sw", "evidence:third"), link("without-id", mac(15), "sw")]);
   assert.deepEqual(devices.slice(-5).map((device) => [device.id, device.mac.slice(-2)]), [[mac(12), "12"], ["ap", "13"], [mac(14), "14"], [mac(15), "15"], ["sw", "16"]]);
   assert.deepEqual(links, [["first", mac(12), "sw"], ["third", mac(14), "sw"], ["without-id", mac(15), "sw"]]);
+  // The file that has the device without an id means this one, and another file could mean both.
+  const reused = await collectWithController([], [record(undefined, 15, [15]), record("sw", 16, [16]), record(mac(15), 17, [17], second)],
+    [link("own", "sw", mac(15)), link("other", "sw", mac(15), "evidence:third")]);
+  assert.deepEqual([reused.links, reused.unresolved], [[["own", "sw", mac(15)]], []]);
+  const addressesOnly = await collectWithController([], [
+    record("ap", null, [40]), record("ap", null, [41], second), record("device:ip:192.168.44.40", null, [42], third),
+  ], []);
+  assert.deepEqual(addressesOnly.devices.slice(-3).map((device) => device.id), [40, "ap", 42].map((id) => id === "ap" ? id : `device:ip:192.168.44.${id}`));
 });
 
 test("[EXT-06] a link id that two exports use for different connections keeps both links", async () => {
@@ -207,6 +223,8 @@ test("[EXT-06] a link id that two exports use for different connections keeps bo
   const both = await collect(link("1", "a", "b"), link("1", "c", "d", "evidence:second"));
   assert.deepEqual(both.links.map(([, source, target]) => [source, target]), [["a", "b"], ["c", "d"]]);
   assert.equal(new Set(both.links.map(([id]) => id)).size, 2);
+  const layers = await collect({ ...link("1", "a", "b"), layer: "l2" }, { ...link("1", "a", "b", "evidence:second"), layer: "l3" });
+  assert.equal(new Set(layers.links.map(([id]) => id)).size, 2);
   // Two files can report the same connection, also in the other direction.
   assert.deepEqual((await collect(link("1", "a", "b"), link("1", "b", "a", "evidence:second"))).links.map(([id]) => id), ["1", "1"]);
 });
@@ -241,6 +259,7 @@ test("[EXT-06, EXT-14] controller exports can use the same id for different devi
   const mac = (last) => `device:mac:02:00:00:00:00:${last}`;
   const result = await collectWithController([neighbor(20, 2)], devices, links);
   assert.deepEqual(result.links, [["first", mac(20), mac(40)], ["second", "1", "2"], ["other-file", "3", "only-second"]]);
+  assert.deepEqual(result.unresolved, []);
   assert.equal(new Set(result.devices.map((device) => device.id)).size, result.devices.length);
   const addressesOnly = await collectWithController([], [
     record("1", null, [40]), record("2", null, [41]), record("3", 42), record("4", 43, [43]), record("5", null, [44]), record("5", null, [45]),
@@ -257,6 +276,13 @@ test("[EXT-06, EXT-14] controller exports can use the same id for different devi
     { ...link("evidence", "1", "2", "evidence:second"), evidenceIds: [FILE, "evidence:second"] },
   ]);
   assert.deepEqual(declared.links, [["local-id", "2", mac(20)], ["evidence", "1", "2"]]);
+  assert.deepEqual(declared.unresolved, []);
+  // Without an address, the id can be the one of a local device that only an earlier scan found.
+  const expired = await collectWithController([], [record(mac(20), null), record("2", 40, [40])], [link("local-id", "2", mac(20))]);
+  assert.deepEqual([expired.links, expired.unresolved], [[], [["local-id", "2", mac(20)]]]);
+  // Two unknown devices are not the same device.
+  const bothExpired = await collectWithController([], [], [link("both", mac(20), mac(21))]);
+  assert.deepEqual(bothExpired.unresolved, [["both", mac(20), mac(21)]]);
   // The ids do not depend on whether the neighbor cache contains a device.
   assert.deepEqual((await collectWithController([], devices, links)).links, result.links);
 });

@@ -32,7 +32,8 @@ export function exportLookup(evidence) {
 /** Returns the newest evidence of each controller export, by file path. */
 export function lastExports(snapshots = []) {
   return new Map(snapshots.flatMap((snapshot) => snapshot?.evidence ?? [])
-    .filter((record) => record.type === "controller-export").map((record) => [record.source, record]));
+    // An import does not require an id.
+    .filter((record) => record.type === "controller-export" && typeof record.id === "string").map((record) => [record.source, record]));
 }
 
 function linkIdFor(parts) {

@@ -38,6 +38,7 @@ export async function collectControllerSnapshots(paths, observedAt, previousExpo
 
 async function readExport(filePath, observedAt, warnings) {
   const document = JSON.parse(await readFile(filePath, "utf8"));
+  if (!document || typeof document !== "object" || Array.isArray(document)) throw new NoObjectError();
   const normalized = normalizeControllerDocument(document, filePath, warnings);
   const sourceTime = Date.parse(document.observedAt);
   const sourceObservedAt = Number.isFinite(sourceTime) && sourceTime <= Date.parse(observedAt) ? new Date(sourceTime).toISOString() : null;
@@ -45,9 +46,12 @@ async function readExport(filePath, observedAt, warnings) {
   return { id: `evidence:${digest}`, type: "controller-export", source: filePath, observedAt: sourceObservedAt, retrievedAt: observedAt, sourceObservedAt, summary: `Read a saved controller export; device responses are unconfirmed`, raw: normalized };
 }
 
+class NoObjectError extends Error {}
+
 /** Describes a failed read without the parser message, which can quote a credential from the file. */
 function readFailure(error) {
   if (error instanceof SyntaxError) return "the file is not valid JSON";
+  if (error instanceof NoObjectError) return "the file does not contain a JSON object";
   return error.code ?? "the file could not be processed";
 }
 

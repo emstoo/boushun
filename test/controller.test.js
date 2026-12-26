@@ -169,7 +169,16 @@ test("[EXT-06, EXT-07] a controller export that cannot be read keeps the content
   await write(exportPath, "third");
   assert.deepEqual((await collect(5)).devices.map((device) => device.name), ["third", "other"]);
 
+  // A file without a JSON object is not an empty export.
+  for (const text of ["[]", "null", "5", '"text"']) {
+    await writeFile(exportPath, text);
+    const result = await collect(6);
+    assert.deepEqual(result.devices.map((device) => device.name), ["third", "other"]);
+    assert.deepEqual(result.warnings, [`Controller export ${exportPath}: the file does not contain a JSON object; the content of the last successful read is used`]);
+  }
+
   // The evidence of an imported database can contain anything.
+  assert.equal(lastExports([{ evidence: [{ type: "controller-export", source: exportPath, raw: {} }] }]).size, 0);
   await writeFile(exportPath, "{");
   for (const raw of [undefined, null, "text", { devices: 5, links: [null, { source: { toString: null } }] }]) {
     const previous = new Map([[exportPath, { id: "evidence:x", type: "controller-export", source: exportPath, raw }]]);
