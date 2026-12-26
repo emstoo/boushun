@@ -165,6 +165,29 @@ test("[API-08, API-09, API-12] exports are non-cacheable, CSV-safe, and paths ca
   assert.doesNotMatch(await traversal.text(), /boushun-network-map/);
 });
 
+test("[API-03] malformed percent-encoding in a path is a client error", async (t) => {
+  const { baseUrl, store } = await startServer(t);
+  const before = await store.read();
+  const requests = [
+    ["GET", "/api/history/%"],
+    ["GET", "/api/mac-timelines/%"],
+    ["GET", "/api/scans/%"],
+    ["DELETE", "/api/scans/%"],
+    ["PATCH", "/api/schedules/%"],
+    ["DELETE", "/api/schedules/%"],
+    ["POST", "/api/schedules/%/run"],
+    ["PATCH", "/api/settings/interfaces/%"],
+    ["PATCH", "/api/devices/%/override"],
+    ["POST", "/api/devices/%/recommended-split"],
+  ];
+  for (const [method, pathname] of requests) {
+    const response = await fetch(`${baseUrl}${pathname}`, { method });
+    assert.equal(response.status, 400, `${method} ${pathname}`);
+    assert.match((await response.json()).error, /not valid/);
+  }
+  assert.deepEqual(await store.read(), before);
+});
+
 async function startServer(t, options = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "boushun-server-security-"));
   const { server, store } = await createBoushunServer({

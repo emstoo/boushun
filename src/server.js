@@ -216,12 +216,7 @@ export async function createBoushunServer(options = {}) {
 
       const macTimelineMatch = url.pathname.match(/^\/api\/mac-timelines\/([^/]+)$/);
       if (request.method === "GET" && macTimelineMatch) {
-        let mac;
-        try {
-          mac = decodeURIComponent(macTimelineMatch[1]);
-        } catch {
-          throw requestError("MAC address is not valid");
-        }
+        const mac = decodePathSegment(macTimelineMatch[1]);
         if (!isValidMacTimelineInput(mac)) throw requestError("MAC address is not valid");
         const state = await store.read();
         const timeline = buildMacTimeline(state.snapshots, mac, state.overrides, state.settings, {
@@ -237,8 +232,9 @@ export async function createBoushunServer(options = {}) {
 
       const historyMatch = url.pathname.match(/^\/api\/history\/([^/]+)$/);
       if (request.method === "GET" && historyMatch) {
+        const id = decodePathSegment(historyMatch[1]);
         const state = await store.read();
-        const index = state.snapshots.findIndex((item) => item.id === decodeURIComponent(historyMatch[1]));
+        const index = state.snapshots.findIndex((item) => item.id === id);
         if (index === -1) return json(response, 404, { error: "Snapshot not found" });
         const history = state.snapshots.slice(0, index + 1);
         const raw = composeCurrentSnapshot(history);
@@ -328,11 +324,11 @@ export async function createBoushunServer(options = {}) {
 
       const scanMatch = url.pathname.match(/^\/api\/scans\/([^/]+)$/);
       if (scanMatch && request.method === "GET") {
-        const job = scans.get(decodeURIComponent(scanMatch[1]));
+        const job = scans.get(decodePathSegment(scanMatch[1]));
         return job ? json(response, 200, { job }) : json(response, 404, { error: "Scan not found" });
       }
       if (scanMatch && request.method === "DELETE") {
-        const job = scans.cancel(decodeURIComponent(scanMatch[1]));
+        const job = scans.cancel(decodePathSegment(scanMatch[1]));
         return job ? json(response, 202, { job }) : json(response, 404, { error: "Scan not found" });
       }
 
@@ -405,7 +401,7 @@ export async function createBoushunServer(options = {}) {
 
       const scheduleMatch = url.pathname.match(/^\/api\/schedules\/([^/]+)$/);
       if (scheduleMatch && request.method === "PATCH") {
-        const id = decodeURIComponent(scheduleMatch[1]);
+        const id = decodePathSegment(scheduleMatch[1]);
         const state = await store.read();
         const existing = state.settings.serviceSchedules.find((item) => item.id === id);
         if (!existing) return json(response, 404, { error: "Schedule not found" });
@@ -415,12 +411,12 @@ export async function createBoushunServer(options = {}) {
       }
       if (scheduleMatch && request.method === "DELETE") {
         assertGeneration(requestGeneration);
-        return json(response, 200, await store.deleteServiceSchedule(decodeURIComponent(scheduleMatch[1]), request.headers["x-boushun-actor"]));
+        return json(response, 200, await store.deleteServiceSchedule(decodePathSegment(scheduleMatch[1]), request.headers["x-boushun-actor"]));
       }
 
       const runScheduleMatch = url.pathname.match(/^\/api\/schedules\/([^/]+)\/run$/);
       if (runScheduleMatch && request.method === "POST") {
-        const id = decodeURIComponent(runScheduleMatch[1]);
+        const id = decodePathSegment(runScheduleMatch[1]);
         const state = await store.read();
         const schedule = state.settings.serviceSchedules.find((item) => item.id === id);
         assertGeneration(requestGeneration);
@@ -459,7 +455,7 @@ export async function createBoushunServer(options = {}) {
 
       const interfaceMatch = url.pathname.match(/^\/api\/settings\/interfaces\/(.+)$/);
       if (interfaceMatch && ["PUT", "PATCH"].includes(request.method)) {
-        const name = decodeURIComponent(interfaceMatch[1]);
+        const name = decodePathSegment(interfaceMatch[1]);
         return json(response, 200, await store.saveInterfacePolicy(name, await readJsonBody(request), request.headers["x-boushun-actor"]));
       }
 
@@ -469,7 +465,7 @@ export async function createBoushunServer(options = {}) {
 
       const overrideMatch = url.pathname.match(/^\/api\/devices\/(.+)\/override$/);
       if (overrideMatch && ["PUT", "PATCH"].includes(request.method)) {
-        const id = decodeURIComponent(overrideMatch[1]);
+        const id = decodePathSegment(overrideMatch[1]);
         const body = await readJsonBody(request);
         const result = await store.saveDeviceOverride(id, body, request.headers["x-boushun-actor"]);
         return json(response, 200, result);
@@ -477,7 +473,7 @@ export async function createBoushunServer(options = {}) {
 
       const recommendedSplitMatch = url.pathname.match(/^\/api\/devices\/(.+)\/recommended-split$/);
       if (recommendedSplitMatch && request.method === "POST") {
-        const sourceId = decodeURIComponent(recommendedSplitMatch[1]);
+        const sourceId = decodePathSegment(recommendedSplitMatch[1]);
         const state = await store.read();
         const snapshot = projectSnapshot(composeCurrentSnapshot(state.snapshots), state);
         const device = snapshot?.inventory?.devices?.find((item) => item.id === sourceId);
@@ -773,6 +769,14 @@ function requestError(message) {
   const error = new Error(message);
   error.code = "BAD_REQUEST";
   return error;
+}
+
+function decodePathSegment(segment) {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    throw requestError("The request path is not valid percent-encoded text");
+  }
 }
 
 function projectSnapshot(snapshot, state) {
