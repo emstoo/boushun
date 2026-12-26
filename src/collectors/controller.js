@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { withLinkIds } from "../domain/controller-links.js";
 import { controllerFieldValue } from "../domain/record-schema.js";
 
 /** Imports read-only exports from controller-specific bridge scripts.
@@ -35,22 +36,6 @@ export async function collectControllerSnapshots(paths, observedAt) {
 function readFailure(error) {
   if (error instanceof SyntaxError) return "the file is not valid JSON";
   return error.code ?? "the file could not be processed";
-}
-
-/**
- * Gives links without an id one that depends only on what they connect, so that
- * a regenerated export keeps it. Labels are left out because they can contain
- * changing values such as a link speed.
- */
-function withLinkIds(links, filePath) {
-  const counts = new Map();
-  return links.map((link) => {
-    if ((link.id ?? null) !== null) return link;
-    const digest = createHash("sha256").update(JSON.stringify([filePath, link.source, link.target, link.layer, link.relation])).digest("hex").slice(0, 16);
-    const index = counts.get(digest) ?? 0;
-    counts.set(digest, index + 1);
-    return { ...link, id: `link:controller:${digest}:${index}` };
-  });
 }
 
 const DEVICE_FIELDS = ["id", "name", "mac", "addresses", "role", "manufacturer", "model", "state", "interface", "identityConfidence", "evidenceIds"];

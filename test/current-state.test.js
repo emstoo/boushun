@@ -236,63 +236,120 @@ test("[INV-19, OBS-06] local refresh retains DNS and DHCP data with their source
   assert.deepEqual(history, original);
 });
 
-test("[INV-04, EXT-06] a newer controller link replaces the one from the last deep scan", () => {
-  const exported = (evidenceId, file = "/exports/a.json") => ({ id: evidenceId, type: "controller-export", source: file, observedAt: "2026-08-22T00:00:00.000Z" });
-  const link = (id, evidenceId, extra) => ({ id, source: "device:switch", target: "device:ap", layer: "l2", relation: "controller-uplink", evidenceIds: [evidenceId], ...extra });
-  const devices = ["switch", "ap", "camera"].map((name, index) => ({ id: `device:${name}`, mac: `02:00:00:00:00:1${index}`, addresses: [`192.168.50.1${index}`] }));
-  const deep = snapshot("1", "deep", {
+const FILE = "/exports/a.json";
+const device = (name, last, ...addresses) => ({ id: `device:${name}`, mac: last && `02:00:00:00:00:${last}`, addresses: addresses.map((address) => `192.168.50.${address}`) });
+const uplink = (source, target, extra) => ({ source: `device:${source}`, target: `device:${target}`, layer: "l2", relation: "controller-uplink", ...extra });
+const linkSummary = (snapshots) => composeCurrentSnapshot(snapshots).explicitLinks.map((link) => [link.label, link.source, link.target]);
+
+/** Builds a snapshot as v0.2.1 stored it: a link without an id got one from the digest of the whole export. */
+function exported(id, profile, digest, devices, links, stored = links, source = FILE) {
+  return snapshot(id, profile, {
     devices,
-    evidence: [exported("evidence:old"), exported("evidence:other-file", "/exports/b.json"), { id: "evidence:snmp", type: "snmp-topology", source: "snmpv3" }],
-    explicitLinks: [
-      // Earlier releases derived this id from the whole export, so it differs in every snapshot.
-      link("link:controller:1111111111111111:0", "evidence:old"),
-      link("link:other-target", "evidence:old", { target: "device:camera" }),
-      link("link:other-file", "evidence:other-file"),
-      link("link:lldp", "evidence:snmp"),
-    ],
+    evidence: [{ id: `evidence:${digest}`, type: "controller-export", source, raw: { devices: [], links, services: [] } }],
+    explicitLinks: stored.map((link) => ({ id: `link:controller:${digest}:${links.indexOf(link)}`, ...link, evidenceIds: [`evidence:${digest}`] })),
   });
-  const passive = snapshot("2", "passive", {
-    devices,
-    evidence: [exported("evidence:new")],
-    explicitLinks: [link("link:controller:2222222222222222:0", "evidence:new")],
-  });
+}
+
+test("[INV-04, EXT-06] the newest read of a controller export replaces its links from the last deep scan", () => {
+  const devices = [device("switch", 10, 10), device("ap", 11, 11), device("camera", 12, 12)];
+  const kept = [uplink("switch", "ap", { label: "port 8" }), uplink("switch", "ap", { label: "port 9" }), uplink("switch", "ap", { label: "l3", layer: "l3" }),
+    uplink("switch", "ap", { label: "other relation", relation: "wireless" }), uplink("switch", "ap", { label: "named", id: "link:named" })];
+  const unresolved = uplink("switch", "camera", { label: "endpoint only known to the deep scan" });
+  const removed = [uplink("ap", "camera", { label: "removed" }), uplink("ap", "camera", { label: "removed too", id: "link:removed" })];
+  const deep = exported("1", "deep", "1111111111111111", devices, [...removed, ...kept, unresolved]);
+  deep.explicitLinks.push({ id: "link:lldp", source: "device:switch", target: "device:ap", layer: "l2", relation: "controller-uplink", label: "LLDP", evidenceIds: ["evidence:snmp"] });
+  const otherFile = exported("1", "deep", "3333333333333333", [], [uplink("switch", "ap", { label: "other file" })], undefined, "/exports/b.json");
+  deep.evidence.push(...otherFile.evidence);
+  deep.explicitLinks.push(...otherFile.explicitLinks);
+  const passive = exported("2", "passive", "2222222222222222", devices.slice(0, 2), [...kept, unresolved], kept);
   const local = snapshot("3", "local", { devices: [], explicitLinks: undefined });
   const history = [deep, passive, local];
   const original = structuredClone(history);
 
-  const expected = ["link:controller:2222222222222222:0", "link:other-target", "link:other-file", "link:lldp"];
-  assert.deepEqual(composeCurrentSnapshot([deep, passive]).explicitLinks.map((item) => item.id), expected);
-  assert.deepEqual(composeCurrentSnapshot(history).explicitLinks.map((item) => item.id), expected);
+  const labels = (snapshots) => composeCurrentSnapshot(snapshots).explicitLinks.map((link) => link.label);
+  const expected = ["port 8", "port 9", "l3", "other relation", "named", "endpoint only known to the deep scan", "LLDP", "other file"];
+  assert.deepEqual(labels([deep, passive]), expected);
+  assert.deepEqual(labels(history), expected);
   assert.deepEqual(history, original);
+  // The change history must not report a kept link as removed and added.
+  const ids = (snapshots) => new Set(composeCurrentSnapshot(snapshots).explicitLinks.map((link) => link.id));
+  assert.equal(ids([deep]).size, 10);
+  assert.deepEqual([...ids([deep, passive])].filter((id) => !ids([deep]).has(id)), []);
+});
+
+test("[INV-04, EXT-06] a failed read of a controller export keeps the links from the last deep scan", () => {
+  const devices = [device("switch", 10, 10), device("ap", 11, 11)];
+  const deep = exported("1", "deep", "1111111111111111", devices, [uplink("switch", "ap", { label: "port 8" })]);
+  assert.deepEqual(linkSummary([deep, snapshot("2", "passive", { devices })]), [["port 8", "device:switch", "device:ap"]]);
+  // An import does not check the raw export, so it can contain anything.
+  for (const raw of [null, "text", { links: 5 }, { links: [null, 5, { source: { toString: null }, target: ["x"] }] }]) {
+    const passive = snapshot("2", "passive", { devices, evidence: [{ id: "evidence:x", type: "controller-export", source: FILE, raw }] });
+    assert.doesNotThrow(() => composeCurrentSnapshot([deep, passive]));
+  }
+});
+
+test("[INV-04, EXT-06] parallel links with their own ids stay when a passive scan finds only one of them", () => {
+  const links = [uplink("exported", "switch", { id: "link:port-8", label: "8" }), uplink("local", "switch", { id: "link:port-9", label: "9" })];
+  const deep = exported("1", "deep", "1111111111111111", [device("switch", 10, 10), device("local", 11, 11)], links);
+  deep.explicitLinks[0].source = "device:local";
+  const passive = exported("2", "passive", "1111111111111111", [device("switch", 10, 10), device("exported", 11, 11)], links, links.slice(0, 1));
+  assert.deepEqual(linkSummary([deep, passive]), [["8", "device:exported", "device:switch"], ["9", "device:exported", "device:switch"]]);
 });
 
 test("[INV-04, EXT-14] a link from a deep scan is not moved to another device that now has the address", () => {
-  const device = (id, mac, address) => ({ id, mac, addresses: [address] });
-  const links = [{ id: "link:lldp", source: "device:switch", target: "device:phone" }];
-  const deep = snapshot("1", "deep", { explicitLinks: links, devices: [
-    device("device:switch", "02:00:00:00:00:10", "192.168.50.10"), device("device:phone", "02:00:00:00:00:20", "192.168.50.20"),
-  ] });
-  const passive = (mac) => snapshot("2", "passive", { devices: [
-    device("device:switch", "02:00:00:00:00:10", "192.168.50.10"), device("device:current", mac, "192.168.50.20"),
-  ] });
+  const deep = (...phone) => snapshot("2", "deep", { devices: [device("switch", 10, 10), device("phone", ...phone)], explicitLinks: [uplink("switch", "phone", { id: "link:lldp", label: "x" })] });
+  const passive = (...devices) => snapshot("3", "passive", { devices: [device("switch", 10, 10), ...devices] });
+  const target = (snapshots) => {
+    const current = composeCurrentSnapshot(snapshots);
+    const [link] = current.explicitLinks;
+    assert.ok(!link || current.devices.some((item) => item.id === link.target));
+    assert.deepEqual(buildInventory(current).links, current.explicitLinks);
+    return link?.target;
+  };
 
-  const target = (mac) => composeCurrentSnapshot([deep, passive(mac)]).explicitLinks[0].target;
-  assert.equal(target("02:00:00:00:00:30"), "device:phone");
-  assert.equal(target("02:00:00:00:00:20"), "device:current");
-  assert.equal(target(null), "device:current");
+  assert.equal(target([deep(20, 20), passive(device("current", 20, 20))]), "device:current");
+  // A different MAC address is a different device, which keeps its own link.
+  assert.equal(target([deep(20, 20), passive(device("current", 30, 20))]), "device:phone");
+  // Without a MAC address, nothing shows whether the address still belongs to the same device.
+  assert.equal(target([deep(null, 20), passive(device("current", 20, 20))]), undefined);
+  assert.equal(target([deep(20, 20), passive(device("current", null, 20))]), undefined);
+  assert.equal(target([deep(null, 20), passive(device("self", 1, 20))]), undefined);
+  // Releases up to v0.2.1 could store two devices with one id.
+  const twice = deep(20, 20);
+  twice.devices.push(device("phone", 21, 21));
+  assert.equal(target([twice, passive(device("current", 20, 20))]), undefined);
+  assert.equal(target([twice, passive(device("phone", 21, 21))]), "device:phone");
+});
+
+test("[INV-04] devices with different MAC addresses stay separate when an IP address moves between scans", () => {
+  const earlier = snapshot("1", "deep", { devices: [{ ...device("phone", 20, 20), name: "Phone" }] });
+  const passive = snapshot("2", "passive", { devices: [{ ...device("laptop", 30, 20), name: null }] });
+  const current = composeCurrentSnapshot([earlier, passive]);
+  assert.deepEqual(current.devices.map((item) => [item.id, item.name]), [["device:laptop", null], ["device:phone", "Phone"]]);
+  const inventory = buildInventory(current);
+  assert.deepEqual(inventory.ipAssignments.map((item) => [item.address, item.deviceId]), [["192.168.50.20", "device:laptop"]]);
 });
 
 test("[INV-04, EXT-06] a moved controller link keeps only its newest endpoints, and combined devices get no link to themselves", () => {
-  const device = (name, last, address = last) => ({ id: `device:${name}`, mac: last && `02:00:00:00:00:${last}`, addresses: [`192.168.50.${address}`] });
-  const link = (id, source, target) => ({ id, source: `device:${source}`, target: `device:${target}` });
   const deep = snapshot("1", "deep", {
-    devices: [device("switch", 10), device("ap", 11), device("camera", 12), device("camera-address", null, 13)],
-    explicitLinks: [link("link:uplink", "switch", "ap"), link("link:combined", "camera", "camera-address")],
+    devices: [device("switch", 10, 10), device("ap", 11, 11), device("camera", 12, 12), device("camera-copy", 12, 13)],
+    explicitLinks: [uplink("switch", "ap", { id: "link:uplink", label: "old" }), uplink("camera", "camera-copy", { id: "link:combined", label: "combined" })],
   });
   const passive = snapshot("2", "passive", {
-    devices: [device("switch", 10), device("ap", 11), { ...device("camera", 12), addresses: ["192.168.50.12", "192.168.50.13"] }],
-    explicitLinks: [link("link:uplink", "camera", "ap")],
+    devices: [device("switch", 10, 10), device("ap", 11, 11), device("camera", 12, 13)],
+    explicitLinks: [uplink("camera", "ap", { id: "link:uplink", label: "new" })],
   });
+  assert.deepEqual(linkSummary([deep, passive]), [["new", "device:camera", "device:ap"]]);
+});
 
-  assert.deepEqual(composeCurrentSnapshot([deep, passive]).explicitLinks, [link("link:uplink", "camera", "ap")]);
+test("[INV-15] links of merged devices move to the merged device", () => {
+  const raw = snapshot("1", "deep", {
+    devices: ["switch", "ap", "ap-copy", "camera"].map((name, index) => device(name, 10 + index, 10 + index)),
+    explicitLinks: [uplink("switch", "ap-copy", { id: "link:moved" }), uplink("ap", "ap-copy", { id: "link:inside" }), uplink("ap-copy", "camera", { id: "link:moved-source" }), uplink("switch", "camera", { id: "link:other" }), uplink("switch", "missing", { id: "link:missing" })],
+  });
+  const original = structuredClone(raw);
+  const merge = { sourceIds: ["device:ap", "device:ap-copy"], targetId: "device:ap" };
+  const inventory = buildInventory(raw, { devices: {}, merges: [merge], splits: [], audit: [] });
+  assert.deepEqual(inventory.links.map((link) => [link.id, link.source, link.target]), [["link:moved", "device:switch", "device:ap"], ["link:moved-source", "device:ap", "device:camera"], ["link:other", "device:switch", "device:camera"]]);
+  assert.deepEqual(raw, original);
 });

@@ -129,11 +129,12 @@ test("[EXT-06] controller links without an id keep the same id when the export i
 
   const first = await collect("2026-08-30T00:00:00.000Z", [
     { ...link, label: "port 8" }, { ...link, label: "port 9" }, { ...link, target: "device:ap-2" }, { ...link, id: "link:named" },
+    { ...link, layer: "l3" }, { ...link, relation: "wireless" },
   ]);
-  assert.equal(new Set(first).size, 4);
+  assert.equal(new Set(first).size, 6);
   assert.equal(first[3], "link:named");
   const second = await collect("2026-08-30T01:00:00.000Z", [
-    { ...link, target: "device:ap-2" }, { ...link, label: "port 8, 1 Gbps", confidence: "strong" }, { ...link, label: "port 9" },
+    { ...link, relation: "wireless" }, { ...link, layer: "l3" }, { ...link, target: "device:ap-2" }, { ...link, label: "port 8, 1 Gbps", confidence: "strong" }, { ...link, label: "port 9" },
   ]);
-  assert.deepEqual(second, [first[2], first[0], first[1]]);
+  assert.deepEqual(second, [first[5], first[4], first[2], first[0], first[1]]);
 });

@@ -131,7 +131,7 @@ Fixtures include an unchanged STALE neighbor, REACHABLE/PERMANENT/NOARP entries,
 | EXT-03 | P1 | Only one Kubernetes API call succeeds | Preserve the available side and mark the source degraded |
 | EXT-04 | P1 | Both API calls fail or time out | Mark the source unavailable without exposing credential or authentication material |
 | EXT-05 | P0 | Abort the collector | End bounded API calls and do not persist a snapshot |
-| EXT-06 | P1 | Import controller devices, links, and services | Enrich devices by MAC/address and add new entities/evidence without duplicates. Links follow a device that local collection already found, and a regenerated export or a later scan shows each link once |
+| EXT-06 | P1 | Import controller devices, links, and services | Enrich devices by MAC/address and add new entities/evidence without duplicates. Links follow a device that local collection already found. A regenerated export or a later scan shows each link once, and a removed link disappears. Exports that use one id for different devices, and devices with different MAC addresses at one IP address, stay separate |
 | EXT-07 | P1 | A controller file is missing, malformed, or partial | Preserve valid fields and results from other files, mark the source degraded, and return a safe file-specific warning |
 | EXT-08 | P0 | A controller document contains an out-of-schema secret marker, also inside a service port or next to a JSON syntax error | The marker never reaches a public API, warning, or evidence record; treat this as a security acceptance gate |
 | EXT-09 | P1 | Receive duplicate or malformed mDNS/SSDP packets or a socket error | Deduplicate valid replies, ignore malformed packets, and close sockets at timeout or abort |
@@ -189,7 +189,7 @@ Fixtures include an unchanged STALE neighbor, REACHABLE/PERMANENT/NOARP entries,
 | INV-12 | P1 | One neighbor-cache MAC groups at least three IPv4 addresses | Mark identity conflicted and generate a review issue with keep/move guidance |
 | INV-13 | P1 | Identity is address-only | Provide an informational issue and suggested name without claiming strong identity |
 | INV-14 | P1 | Save manual name, role, and tags | Change only the projection, preserve raw observations, and append an audit record |
-| INV-15 | P1 | Merge 2 to 20 devices | Move device, interface, assignment, and advertiser references consistently to the target |
+| INV-15 | P1 | Merge 2 to 20 devices | Move device, interface, assignment, advertiser, and link references consistently to the target |
 | INV-16 | P1 | Apply manual/recommended splits before or after merges, then truncate the audit log | Move only selected addresses to the new device/interface and preserve merge/split application order independently of audit retention |
 | INV-17 | P1 | Submit an invalid merge/split or request an unavailable recommendation | Reject without changing state or audit records |
 | INV-18 | P0 | Local refresh changes the probe IP from `192.168.50.10` to `.20` after earlier active observations | Current self configuration contains only `.20` and the latest interfaces/routes/ranges. Other devices retain their response evidence; historical self configuration and raw snapshots remain unchanged |

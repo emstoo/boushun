@@ -23,7 +23,7 @@ export function normalizeMacInput(value) {
   return compactMac(normalized.replaceAll(":", "").replaceAll("-", ""));
 }
 
-/** Returns whether two devices have MAC addresses that show they are not the same interface. */
+/** Returns whether two devices have MAC addresses that show they are not the same device. */
 export function haveDifferentMacs(left, right) {
   const [leftMac, rightMac] = [normalizeMac(left.mac), normalizeMac(right.mac)];
   return leftMac !== null && rightMac !== null && leftMac !== rightMac;

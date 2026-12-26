@@ -91,41 +91,123 @@ test("[COL-11, EXT-06, EXT-14] Deep orchestration composes independent discovery
   assert.equal(snapshot.sources.find((source) => source.id === "snmpv3").status, "connected");
 });
 
-test("[EXT-06, EXT-14] controller links follow a device that local collection already found", async () => {
-  const known = "device:mac:00:11:22:33:44:02";
-  const link = (id, source, target) => ({ id, source, target, evidenceIds: ["evidence:controller"] });
+const FILE = "evidence:controller";
+const record = (id, last, addresses, extra) => ({ id, mac: last ? `02:00:00:00:00:${last}` : undefined, addresses: addresses?.map((address) => `192.168.44.${address}`), evidenceIds: [FILE], ...extra });
+const link = (id, source, target, file = FILE) => ({ id, source, target, evidenceIds: [file] });
+const neighbor = (last, address) => ({ dst: `192.168.44.${address}`, dev: "eth0", lladdr: `02:00:00:00:00:${last}`, state: ["REACHABLE"] });
+
+async function collectWithController(neighbors, devices, links) {
   const snapshot = await collectNetwork({
     ...PASSIVE,
+    runner: (command, args) => args.includes("neigh") ? { stdout: JSON.stringify(neighbors), stderr: "" } : fixtureRunner(command, args),
     controllerCollector: async () => ({
-      devices: [
-        { id: "device:switch", mac: "02:00:00:00:00:10" },
-        { id: "device:by-mac", mac: "00:11:22:33:44:02" },
-        { id: "device:by-address", addresses: ["192.168.44.2"] },
-        { id: "device:other-mac", mac: "02:00:00:00:00:99", addresses: ["192.168.44.2"] },
-        { id: "device:ambiguous", mac: "00:11:22:33:44:02" },
-        { id: "device:ambiguous", addresses: ["192.168.44.1"] },
-        { id: "device:ambiguous", mac: "00:11:22:33:44:02" },
-        { name: "no id", mac: "00:11:22:33:44:02" },
-      ],
-      links: [
-        link("link:mac", "device:switch", "device:by-mac"),
-        link("link:address", "device:by-address", "device:self"),
-        link("link:local-id", "device:switch", known),
-        link("link:other-mac", "device:switch", "device:other-mac"),
-        link("link:ambiguous", "device:switch", "device:ambiguous"),
-        link("link:same-device", "device:by-mac", "device:by-address"),
-        link("link:missing", "device:switch", "device:missing"),
-        link("link:no-target", "device:switch", undefined),
-      ],
-      services: [], evidence: [], warnings: [],
+      devices, links, services: [], warnings: [],
+      evidence: [FILE, "evidence:second", "evidence:third"].map((id) => ({ id, type: "controller-export", source: id })),
     }),
   });
+  const deviceIds = new Set(snapshot.devices.map((device) => device.id));
+  assert.ok(snapshot.explicitLinks.every((item) => deviceIds.has(item.source) && deviceIds.has(item.target)));
+  return { devices: snapshot.devices, links: snapshot.explicitLinks.map((item) => [item.id, item.source, item.target]) };
+}
 
-  assert.deepEqual(snapshot.explicitLinks.map(({ id, source, target }) => [id, source, target]), [
+test("[EXT-06, EXT-14] controller links follow a device that local collection already found", async () => {
+  const known = "device:mac:02:00:00:00:00:20";
+  const result = await collectWithController([neighbor(20, 2)], [
+    record("device:switch", 10),
+    record("device:by-mac", 20),
+    record("device:by-address", null, [2]),
+    record("device:ambiguous", 20),
+    record("device:ambiguous", null, [1]),
+    record("device:ambiguous", 20),
+    record(undefined, 20),
+  ], [
+    link("link:mac", "device:switch", "device:by-mac"),
+    link("link:address", "device:by-address", "device:self"),
+    link("link:local-id", "device:switch", known),
+    link("link:ambiguous", "device:switch", "device:ambiguous"),
+    link("link:same-device", "device:by-mac", "device:by-address"),
+    link("link:missing", "device:switch", "device:missing"),
+    link("link:no-target", "device:switch", undefined),
+  ]);
+
+  assert.deepEqual(result.links, [
     ["link:mac", "device:switch", known],
     ["link:address", known, "device:self"],
     ["link:local-id", "device:switch", known],
   ]);
+});
+
+test("[EXT-06, EXT-14] a controller link does not follow an IP address that does not identify one device", async () => {
+  // MAC 20 has two addresses, so .3 can belong to another device behind it.
+  const neighbors = [neighbor(20, 2), neighbor(20, 3), neighbor(21, 4), neighbor(22, 5), { ...neighbor(22, 5), dst: "fe80::5" }];
+  const result = await collectWithController(neighbors, [
+    record("device:switch", 10),
+    record("device:behind", null, [3]),
+    record("device:two-devices", null, [4, 5]),
+    record("device:both-addresses", null, [2, 3]),
+    record("device:with-ipv6", null, [5]),
+    record("device:mac:02:00:00:00:00:20", null, [3]),
+  ], ["behind", "two-devices", "both-addresses", "with-ipv6", "mac:02:00:00:00:00:20"].map((name) => link(name, "device:switch", `device:${name}`)));
+
+  assert.deepEqual(result.links, [
+    ["both-addresses", "device:switch", "device:mac:02:00:00:00:00:20"],
+    ["with-ipv6", "device:switch", "device:mac:02:00:00:00:00:22"],
+    ["mac:02:00:00:00:00:20", "device:switch", "device:mac:02:00:00:00:00:20"],
+  ]);
+});
+
+test("[EXT-06] a controller device with another MAC address stays separate from the device that has its IP address", async () => {
+  const known = "device:mac:02:00:00:00:00:20";
+  const { devices, links } = await collectWithController([neighbor(20, 2)], [
+    record("device:switch", 10),
+    record("device:other", 30, [2], { name: "Other", role: "camera" }),
+    record(known, 31, [2], { name: "Reused local id" }),
+  ], [link("link:other", "device:switch", "device:other"), link("link:reused", "device:switch", known)]);
+
+  const names = Object.fromEntries(devices.map((device) => [device.id, device.name]));
+  assert.deepEqual([names[known], names["device:other"], names["device:mac:02:00:00:00:00:31"]], [null, "Other", "Reused local id"]);
+  assert.equal(devices.filter((device) => device.id === known).length, 1);
+  assert.deepEqual(links, [["link:other", "device:switch", "device:other"], ["link:reused", "device:switch", "device:mac:02:00:00:00:00:31"]]);
+});
+
+test("[EXT-14] SNMP links start at the local device when an exported device claims the same IP address", async () => {
+  const snapshot = await collectNetwork({
+    ...PASSIVE,
+    profile: "deep",
+    cidr: "192.168.44.0/30",
+    allowedCIDRs: ["192.168.44.0/30"],
+    reverseLookup: async () => [],
+    controllerCollector: async () => ({ devices: [record("device:other", 30, [2]), record("device:ap", 11, [11])], links: [], services: [], evidence: [], warnings: [] }),
+    discoveryCollector: async () => ({ mdns: [], ssdp: [], evidence: [], warnings: [] }),
+    snmpTargets: [{ host: "192.168.44.2", user: "fixture", level: "noAuthNoPriv" }],
+    snmpCollector: async () => ({ observations: [{ target: "192.168.44.2", fdb: [{ mac: "02:00:00:00:00:11", interfaceIndex: 1 }], evidenceIds: [] }], evidence: [], warnings: [] }),
+  });
+  assert.deepEqual(snapshot.explicitLinks.map((item) => [item.source, item.target]), [["device:mac:00:11:22:33:44:02", "device:ap"]]);
+});
+
+test("[EXT-06, EXT-14] controller exports can use the same id for different devices", async () => {
+  const second = { evidenceIds: ["evidence:second"] };
+  const devices = [
+    record("1", 20), record("2", 40, [40]), record("3", 41, [41]),
+    record("1", 50, [50], second), record("2", 51, [51], second), record("only-second", 52, [52], second),
+  ];
+  const links = [
+    link("first", "1", "2"), link("second", "1", "2", "evidence:second"),
+    link("other-file", "3", "only-second"), link("unknown-file", "3", "1", "evidence:third"),
+  ];
+  const mac = (last) => `device:mac:02:00:00:00:00:${last}`;
+  const result = await collectWithController([neighbor(20, 2)], devices, links);
+  assert.deepEqual(result.links, [["first", mac(20), mac(40)], ["second", "1", "2"], ["other-file", "3", "only-second"]]);
+  assert.equal(new Set(result.devices.map((device) => device.id)).size, result.devices.length);
+  const addressesOnly = await collectWithController([], [
+    record("1", null, [40]), record("2", null, [41]), record("3", 42), record("4", 43, [43]), record("5", null, [44]), record("5", null, [45]),
+    record("1", null, [50], second), record("2", null, [41, 51], second), record("3", null, [52], second), record("4", 43, [53], second),
+  ], [link("first", "1", "2"), link("second", "1", "2", "evidence:second")]);
+  assert.deepEqual(addressesOnly.links, [["first", "device:ip:192.168.44.40", "2"], ["second", "1", "2"]]);
+  // Nothing shows that the records of the other ids are different devices.
+  assert.deepEqual(addressesOnly.devices.map((device) => device.id).filter((id) => /^\d$/.test(id)), ["2", "3", "4", "5", "5", "1", "2", "3", "4"]);
+  // The ids do not depend on whether the neighbor cache contains a device.
+  assert.deepEqual((await collectWithController([], devices, links)).links, result.links);
 });
 
 test("[EXT-06, INV-04] a controller link is shown once whichever scan found its device in the neighbor cache", async (t) => {
@@ -154,9 +236,13 @@ test("[EXT-06, INV-04] a controller link is shown once whichever scan found its 
     });
   };
 
-  for (const id of [undefined, "link:named"]) {
+  for (const [id, legacy] of [[undefined, false], [undefined, true], ["link:named", false]]) {
     for (const [first, second] of [[NEIGHBORS, []], [[], NEIGHBORS], [NEIGHBORS, NEIGHBORS], [[], []]]) {
-      const current = composeCurrentSnapshot([await scan("deep", 1, first, id), await scan("passive", 2, second, id)]);
+      const deep = await scan("deep", 1, first, id);
+      const passive = await scan("passive", 2, second, id);
+      // v0.2.1 and earlier derived the id from the whole export.
+      if (legacy) deep.explicitLinks[0].id = `link:controller:${deep.evidence.find((item) => item.type === "controller-export").id.slice("evidence:".length)}:0`;
+      const current = composeCurrentSnapshot([deep, passive]);
       const deviceIds = new Set(current.devices.map((device) => device.id));
       assert.deepEqual(current.explicitLinks.map((link) => link.label), ["scan 2"]);
       assert.ok(current.explicitLinks.every((link) => deviceIds.has(link.source) && deviceIds.has(link.target)));

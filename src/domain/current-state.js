@@ -1,3 +1,5 @@
+import { exportedLinks } from "./controller-links.js";
+import { sharesAddress } from "./device-match.js";
 import { haveDifferentMacs } from "./mac.js";
 import { observationChecks, currentResponses } from "./observation.js";
 
@@ -142,47 +144,49 @@ function composeSummary(summary, icmp, tcp, udp) {
 
 /**
  * Adds the links of the last deep scan to those of the newest facts. Both scans
- * read the controller exports, so a link that the facts contain again is taken
- * from there. Other links stay, because a passive scan reads no SNMP data and
- * can miss an endpoint.
+ * read the controller exports, so the facts decide which links an export still
+ * contains if they could read it. Links of which the facts did not find a
+ * device, and links from SNMP, come from the deep scan.
  */
 function composeLinks(devices, facts, deep) {
   const links = currentLinks(devices, facts);
   if (!deep || deep === facts) return links;
   const ids = new Set(links.map((link) => link.id));
-  const connections = new Set(exportedConnections(facts, links).filter(Boolean));
-  const deepLinks = currentLinks(devices, deep);
-  const deepConnections = exportedConnections(deep, deepLinks);
-  return [...links, ...deepLinks.filter((link, index) => !ids.has(link.id) && !connections.has(deepConnections[index]))];
+  const { fileOf } = exportedLinks(deep);
+  const { idsByFile } = exportedLinks(facts);
+  return [...links, ...currentLinks(devices, deep)
+    .filter((link) => !ids.has(link.id) && (idsByFile.get(fileOf(link))?.has(link.id) ?? true))];
 }
 
-/** Returns the links of a snapshot with the ids that its devices have in the current state. */
+/** Returns the links of a snapshot with their current ids and those of their devices. */
 function currentLinks(devices, snapshot) {
   if (!snapshot?.explicitLinks?.length) return [];
-  const currentIds = new Map((snapshot.devices ?? []).map((device) => {
-    const current = findMatchingDevice(devices, device);
-    // The address can belong to another device since the snapshot.
-    const moved = !current || (current.id !== device.id && haveDifferentMacs(current, device));
-    return [device.id, moved ? device.id : current.id];
+  const { currentId } = exportedLinks(snapshot);
+  const deviceIds = new Map();
+  for (const device of snapshot.devices ?? []) {
+    const id = currentDeviceId(devices, device);
+    // Releases up to v0.2.1 could store different devices with the same id.
+    deviceIds.set(device.id, !deviceIds.has(device.id) || deviceIds.get(device.id) === id ? id : null);
+  }
+  const currentDevice = (id) => deviceIds.has(id) ? deviceIds.get(id) : id;
+  return uniqueById(snapshot.explicitLinks.flatMap((link) => {
+    const [source, target] = [currentDevice(link.source), currentDevice(link.target)];
+    if (source === null || target === null) return [];
+    // Two devices of the snapshot can be one device now.
+    if (source === target && link.source !== link.target) return [];
+    return [{ ...link, id: currentId(link), source, target }];
   }));
-  return uniqueById(snapshot.explicitLinks).flatMap((link) => {
-    const source = currentIds.get(link.source) ?? link.source;
-    const target = currentIds.get(link.target) ?? link.target;
-    return source === target && link.source !== link.target ? [] : [{ ...link, source, target }];
-  });
 }
 
 /**
- * Identifies what each controller link connects. The result is null for other links.
- * Links without an id got a new one with every changed export in v0.2.1 and
- * earlier, so stored links cannot be compared by id alone.
+ * Returns null if the current state has no device that is certainly the given
+ * one. An IP address does not show this, because it can have moved since then.
  */
-function exportedConnections(snapshot, links) {
-  const files = new Map((snapshot.evidence ?? []).filter((item) => item.type === "controller-export").map((item) => [item.id, item.source]));
-  return links.map((link) => {
-    const evidenceId = link.evidenceIds?.find((id) => files.has(id));
-    return evidenceId === undefined ? null : JSON.stringify([files.get(evidenceId), link.source, link.target, link.layer, link.relation]);
-  });
+function currentDeviceId(devices, device) {
+  const sameId = devices.find((item) => item.id === device.id);
+  if (sameId && !haveDifferentMacs(sameId, device)) return sameId.id;
+  const sameMac = device.mac ? devices.find((item) => item.mac === device.mac) : null;
+  return (sameMac ?? sameId)?.id ?? null;
 }
 
 function mergeDevices(baseDevices, enrichmentDevices) {
@@ -209,10 +213,9 @@ function mergeDevices(baseDevices, enrichmentDevices) {
 }
 
 function findMatchingDevice(devices, candidate) {
-  const addresses = new Set(candidate.addresses ?? []);
   return devices.find((device) => device.id === candidate.id)
     ?? (candidate.mac ? devices.find((device) => device.mac === candidate.mac) : null)
-    ?? devices.find((device) => (device.addresses ?? []).some((address) => addresses.has(address)));
+    ?? devices.find((device) => sharesAddress(device, candidate));
 }
 
 function cloneDevice(device) {

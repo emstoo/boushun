@@ -160,7 +160,8 @@ export function buildInventory(snapshot, overrides = EMPTY_OVERRIDES, settings =
   applyUdpServices(snapshot.udpServices, { devices, interfaces, assignments, services });
   applyExternalServices(snapshot.controller?.services, { assignments, services });
   applyDiscovery(snapshot.discovery, { devices, assignments });
-  applyIdentityOperations(overrides, { devices, interfaces, assignments });
+  const links = new Map((snapshot.explicitLinks ?? []).map((link) => [link.id, { ...link }]));
+  applyIdentityOperations(overrides, { devices, interfaces, assignments, links });
   applyDeviceOverrides(overrides.devices, devices);
   annotateDeviceIdentities(snapshot, { devices, interfaces, assignments });
   annotateObservations(snapshot, { devices, assignments, services });
@@ -176,7 +177,7 @@ export function buildInventory(snapshot, overrides = EMPTY_OVERRIDES, settings =
     ipAssignments: [...assignments.values()],
     services: [...services.values()],
     networks: [...networks.values()],
-    links: uniqueLinks(snapshot.explicitLinks ?? []),
+    links: [...links.values()].filter((link) => devices.has(link.source) && devices.has(link.target)),
   };
 }
 
@@ -467,7 +468,7 @@ function applyDeviceOverrides(rawOverrides, devices) {
   }
 }
 
-function applyMerges(merges, { devices, interfaces, assignments }) {
+function applyMerges(merges, { devices, interfaces, assignments, links }) {
   for (const merge of Array.isArray(merges) ? merges : []) {
     const sourceIds = unique(merge?.sourceIds ?? []).filter((id) => devices.has(id));
     if (!sourceIds.length) continue;
@@ -486,6 +487,12 @@ function applyMerges(merges, { devices, interfaces, assignments }) {
     for (const item of assignments.values()) {
       if (sourceIds.includes(item.deviceId)) item.deviceId = targetId;
       item.advertisedByDeviceIds = (item.advertisedByDeviceIds ?? []).map((id) => sourceIds.includes(id) ? targetId : id);
+    }
+    for (const link of links.values()) {
+      const inside = sourceIds.includes(link.source) && sourceIds.includes(link.target);
+      if (inside) links.delete(link.id);
+      if (sourceIds.includes(link.source)) link.source = targetId;
+      if (sourceIds.includes(link.target)) link.target = targetId;
     }
   }
 }
@@ -560,10 +567,6 @@ function safeId(value) {
 
 function unique(values) {
   return [...new Set(values)];
-}
-
-function uniqueLinks(links) {
-  return [...new Map(links.map((link) => [link.id, link])).values()];
 }
 
 function policyFields(policy) {
