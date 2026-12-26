@@ -338,6 +338,9 @@ test("[INV-04, EXT-06] a device that only an earlier export contained disappears
   assert.deepEqual(ids(answered, passive), ["device:switch", "device:ap", "device:polled"]);
   assert.deepEqual(linkSummary([answered, withUnresolved(snapshot("2", "passive", { devices: [] }), linkToAp)]), [["x", "device:switch", "device:ap"]]);
   assert.deepEqual(ids(answered, withUnresolved(snapshot("2", "passive", { devices: [device("laptop", 21, 11)] }))), ["device:laptop", "device:switch", "device:polled"]);
+  // The response came from the device that local collection found at the address.
+  const reused = { ...answered, devices: [...deep.devices, device("phone", 21, 11)] };
+  assert.deepEqual(ids(reused, passive), ["device:switch", "device:polled", "device:phone"]);
   // Its name does not move to another device that has the IP address now.
   const named = snapshot("1", "deep", { devices: [{ ...device("ap", null, 11), name: "AP Lobby", role: "access-point", source: "controller-export" }] });
   const laptop = { ...device("laptop", 21, 11), name: null };
@@ -348,6 +351,49 @@ test("[INV-04, EXT-06] a device that only an earlier export contained disappears
   // Scans of earlier releases and scans that read the export still contain it.
   assert.ok(ids(deep, snapshot("2", "passive", { devices: [] })).includes("device:ap"));
   assert.ok(ids(deep, withUnresolved(snapshot("2", "passive", { devices: [onlyExported] })), snapshot("3", "local", { devices: [device("self", "01", 1)] })).includes("device:ap"));
+});
+
+test("[INV-04, EXT-06] an unresolved link can use a device that only a response showed", () => {
+  const scan = { method: "icmp-echo", cidr: "192.168.50.0/24", probes: [{ address: "192.168.50.20", result: "response", observedAt: "2026-08-22T00:01:00.000Z", evidenceId: "evidence:1" }] };
+  const answered = snapshot("1", "standard", { devices: [], scan });
+  const byAddress = { ...uplink("switch", "ap"), target: "device:ip:192.168.50.20" };
+  const summary = (before, devices) => buildInventory(composeCurrentSnapshot([...before, withUnresolved(snapshot("2", "passive", { devices: [device("switch", 10, 10), ...devices] }), [byAddress])]))
+    .links.map((link) => [link.source, link.target]);
+  assert.deepEqual(summary([answered], []), [["device:switch", "device:ip:192.168.50.20"]]);
+  assert.deepEqual(summary([snapshot("1", "standard", { devices: [], scan: { ...scan, probes: [] } })], []), []);
+  // The address belongs to another device now, or the id meant a device with a known MAC address.
+  assert.deepEqual(summary([answered], [device("other", 30, 20)]), []);
+  const identified = snapshot("0", "passive", { devices: [{ ...device("x", 20, 20), id: "device:ip:192.168.50.20" }] });
+  assert.deepEqual(summary([identified, answered], []), []);
+});
+
+test("[INV-04, EXT-06] records of an earlier scan with the same id do not hide which device it meant", () => {
+  const exported = (item, extra) => ({ ...item, source: "controller-export", ...extra });
+  const current = [device("switch", 10, 10), device("now", 30, 21)];
+  // One export knew the MAC address and SNMP found it, the other one knew only the IP address.
+  const records = [exported(device("ap", null, 20)), exported(device("ap", 30, 20), { sourceKinds: ["snmpv3"] })];
+  for (const devices of [records, records.toReversed()]) {
+    const deep = snapshot("1", "deep", { devices: [device("switch", 10, 10), ...devices], explicitLinks: [uplink("switch", "ap", { id: "link:fdb", label: "fdb" })] });
+    assert.deepEqual(linkSummary([deep, withUnresolved(snapshot("2", "passive", { devices: current }))]), [["fdb", "device:switch", "device:now"]]);
+  }
+  const target = (earlier, later = current) => linkSummary([
+    snapshot("1", "passive", { devices: earlier }), withUnresolved(snapshot("2", "passive", { devices: later }), [uplink("switch", "ap", { label: "x" })]),
+  ]).map((link) => link[2]);
+  const local = [device("ap", 30, 20), device("ap", null, 20)];
+  assert.deepEqual([target(local), target(local.toReversed())], [["device:now"], ["device:now"]]);
+  // Releases up to v0.2.1 could store different devices with the same id.
+  const different = [device("ap", 30, 20), device("ap", 40, 22)];
+  assert.deepEqual([target(different), target(different.toReversed())], [[], []]);
+  assert.deepEqual([target([...different, device("ap", 30, 20)]), target([...different, device("ap", null, 20)])], [[], []]);
+  const once = snapshot("0", "deep", { devices: [device("switch", 10, 10), device("ap", 30, 20)] });
+  assert.deepEqual(linkSummary([once, snapshot("1", "passive", { devices: different }), withUnresolved(snapshot("2", "passive", { devices: current }), [uplink("switch", "ap", { label: "x" })])]), []);
+  // If the device is gone, its links do not lead to another one with the id. These releases did not mark devices that SNMP found.
+  const unmarked = snapshot("1", "deep", { devices: [device("switch", 10, 10), exported(device("ap", 30, 20))], explicitLinks: [uplink("switch", "ap", { id: "link:fdb", label: "fdb" })] });
+  assert.deepEqual(linkSummary([unmarked, withUnresolved(snapshot("2", "passive", { devices: [device("switch", 10, 10), device("ap", 40, 22)] }))]), []);
+  // A later scan with only one of them decides.
+  const twice = snapshot("0", "deep", { devices: [device("switch", 10, 10), ...different] });
+  assert.deepEqual(linkSummary([twice, snapshot("1", "passive", { devices: [device("ap", 30, 20)] }), withUnresolved(snapshot("2", "passive", { devices: current }), [uplink("switch", "ap", { label: "x" })])]), [["x", "device:switch", "device:now"]]);
+  assert.deepEqual(linkSummary([twice, snapshot("1", "passive", { devices: [device("ap", null, 20)] }), withUnresolved(snapshot("2", "passive", { devices: current }), [uplink("switch", "ap", { label: "x" })])]), []);
 });
 
 test("[INV-04] a device that gets another id in the current state never gets the id of a different device", () => {
@@ -512,7 +558,7 @@ test("[INV-15] links of merged devices move to the merged device", () => {
   }
   // The target can be hidden, for example by an interface policy.
   const hidden = buildInventory({ ...raw, devices: raw.devices.filter((item) => item.id !== "device:ap") }, { devices: {}, merges: [{ sourceIds: ["device:ap", "device:ap-copy"], targetId: "device:ap" }], splits: [], audit: [] });
-  assert.ok(hidden.links.every((link) => link.source !== link.target));
+  assert.deepEqual(hidden.links.map((link) => [link.id, link.source, link.target]), [["link:moved", "device:switch", "device:ap"], ["link:moved-source", "device:ap", "device:camera"], ["link:other", "device:switch", "device:camera"]]);
   assert.deepEqual(raw, original);
 });
 
