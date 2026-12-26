@@ -43,6 +43,25 @@ export function areOtherFiles(left, right) {
   return Boolean(left && right && left !== right);
 }
 
+/**
+ * Returns which device each id of each export file meant in a scan, as records
+ * with `file`, `id`, `deviceId`, and the stored `device`. The two are null if the
+ * device is not certain, and undefined if the scan did not find it.
+ */
+export function exportedIdsOf(snapshot) {
+  if (snapshot.exportedIds) {
+    const devices = new Map((snapshot.devices ?? []).map((device) => [device.id, device]));
+    return snapshot.exportedIds.flatMap(({ file, ids }) => ids.map(({ id, deviceId }) => {
+      const device = deviceId === undefined ? undefined : devices.get(deviceId) ?? null;
+      return { file, id, deviceId: device && deviceId, device };
+    }));
+  }
+  // Releases up to v0.2.1 stored only the evidence of a device. Local devices had another id than in the export.
+  const exportOf = exportLookup(snapshot.evidence);
+  return (snapshot.devices ?? []).filter((device) => device.source === "controller-export" && exportOf(device))
+    .map((device) => ({ file: exportOf(device).source, id: device.id, deviceId: device.id, device }));
+}
+
 /** Returns the newest evidence of each controller export, by file path. */
 export function lastExports(snapshots = []) {
   return new Map(snapshots.flatMap((snapshot) => snapshot?.evidence ?? [])

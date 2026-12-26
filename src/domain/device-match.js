@@ -18,12 +18,12 @@ export function deviceByAddress(devices, wanted) {
 
 /**
  * Returns whether two devices with the same id are different. MAC addresses show
- * it, and IP addresses only for the exports of two files, which can use the same
- * simple ids.
+ * it. The exports of two files can use the same simple ids, so their devices are
+ * different unless they share an address.
  */
 export function isOtherDevice(left, right, inOtherFile) {
   if (haveDifferentMacs(left, right)) return true;
-  return inOtherFile && !haveSameMac(left, right) && Boolean(left.addresses?.length && right.addresses?.length) && !sharesAddress(left, right);
+  return inOtherFile && !haveSameMac(left, right) && !sharesAddress(left, right);
 }
 
 /** Returns the id of a device that has none of its own or whose id another device uses. */

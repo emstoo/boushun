@@ -317,6 +317,18 @@ test("[INV-04, EXT-06] an unresolved link uses only local devices of earlier sca
   assert.deepEqual(linkSummary([deepWith(sw, onlyExported), later([sw, device("local", 11, 11)])]), []);
 });
 
+test("[INV-04] an id does not combine devices if another scan showed their MAC addresses", () => {
+  const scan = { method: "icmp-echo", cidr: "192.168.50.0/24", probes: [] };
+  // The newest scan did not see the MAC address, which the one before it knew for the same IP address.
+  const current = composeCurrentSnapshot([snapshot("1", "deep", { devices: [device("ap", 22, 22)] }), snapshot("2", "standard", { devices: [device("ap", 11, 11)], scan }), snapshot("3", "passive", { devices: [device("ap", null, 11)] })]);
+  assert.deepEqual(current.devices.map((item) => item.addresses), [["192.168.50.11"], ["192.168.50.22"]]);
+});
+
+test("[INV-04] the scanner gets no address from earlier scans", () => {
+  const current = composeCurrentSnapshot([snapshot("1", "deep", { devices: [{ ...device("probe", "01", 9), source: "neighbor-cache" }] }), snapshot("2", "passive", { devices: [device("self", "01", 1)] })]);
+  assert.deepEqual(current.devices.map((item) => [item.id, item.addresses]), [["device:self", ["192.168.50.1"]]]);
+});
+
 test("[INV-04] a device with the same MAC address is preferred over one with the same id", () => {
   const link = [uplink("switch", "ap", { id: "link:fdb", label: "x" })];
   const deep = snapshot("1", "deep", { devices: [device("switch", 10, 10), device("ap", 11, 20)], explicitLinks: link });
@@ -406,7 +418,7 @@ test("[INV-04, EXT-06] an unresolved link prefers the device that the same expor
     assert.deepEqual(target(history, "/exports/b.json"), ["02:00:00:00:00:20"]);
   }
   // A file that declares the id without an address does not mean the device of another file.
-  const declaring = withUnresolved(snapshot("3", "passive", { devices: [device("switch", 10, 10)], evidence: [{ id: "evidence:3", type: "controller-export", source: FILE, raw: { devices: [{ id: "device:router" }] } }] }), [uplink("switch", "router", { label: "x" })]);
+  const declaring = withUnresolved(snapshot("3", "passive", { devices: [device("switch", 10, 10)], evidence: [{ id: "evidence:3", type: "controller-export", source: FILE }], exportedIds: [{ file: FILE, ids: [{ id: "device:router" }] }] }), [uplink("switch", "router", { label: "x" })]);
   assert.deepEqual(linkSummary([second, declaring]).filter(([label]) => label === "x"), []);
   // A third file means the newest one.
   assert.deepEqual(target([first, second], "/exports/c.json"), ["02:00:00:00:00:20"]);
