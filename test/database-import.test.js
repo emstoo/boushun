@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { collectDemo } from "../src/collectors/demo.js";
@@ -206,7 +206,7 @@ test("[DB-05, DB-06] values that earlier releases stored and displayed stay read
     controller: { services: [
       { id: "cut\ud83d", name: "cut\ud83d", namespace: "n\ud83d", addresses: ["192.168.50.50", null, false, "x\ud83d"], clusterAddresses: [null, false], ports: false },
       { id: "service:true", name: true, namespace: true, kind: "kubernetes-loadbalancer", addresses: "192.168.50.51", clusterAddresses: "" },
-      { name: "cam", namespace: false },
+      { name: "cam", namespace: false, ports: 5 },
       { name: "cam", namespace: "default" },
       { name: false },
       { name: "service" },
@@ -216,8 +216,9 @@ test("[DB-05, DB-06] values that earlier releases stored and displayed stay read
   const database = { version: 2, snapshots: [snapshot], settings: { interfaces: { false: { identity: false } } } };
   const imported = await post(`${baseUrl}/api/database/import`, { database, confirmation: "IMPORT" });
   assert.equal(imported.status, 200, await imported.text());
-  const afterImport = (await store.read()).snapshots;
-  await writeFile(path.join(directory, "state.json"), JSON.stringify(database));
+  const statePath = path.join(directory, "state.json");
+  const afterImport = JSON.parse(await readFile(statePath, "utf8")).snapshots;
+  await writeFile(statePath, JSON.stringify(database));
   const [stored] = (await store.read()).snapshots;
   assert.deepEqual([stored], afterImport);
 
@@ -226,7 +227,8 @@ test("[DB-05, DB-06] values that earlier releases stored and displayed stay read
   assert.deepEqual([cut.addresses, cut.clusterAddresses, cut.ports], [["192.168.50.50", "x\ufffd"], [], null]);
   assert.deepEqual([single.addresses, single.clusterAddresses], [["192.168.50.51"], null]);
   assert.equal(stored.discovery.dhcp[1].hostname, null);
-  assert.deepEqual(stored.explicitLinks.map(({ evidenceIds }) => evidenceIds), [[], []]);
+  assert.deepEqual(stored.explicitLinks.map(({ layer, evidenceIds }) => [layer, evidenceIds]), [["l2", []], ["false", []]]);
+  assert.equal(stored.controller.services[2].ports, null);
 
   const response = await fetch(`${baseUrl}/api/state`);
   assert.equal(response.status, 200);

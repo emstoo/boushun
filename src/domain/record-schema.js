@@ -16,8 +16,8 @@ const TEXT_FIELDS = {
   services: ["id", "name", "namespace", "kind", "addresses", "evidenceIds"],
   leases: ["address", "hostname"],
 };
-// Fields that another source may also supply, so false must not replace its value.
-const NAME_FIELDS = { devices: ["name"], leases: ["hostname"] };
+// Fields that another source may also supply. Here false means unknown, so it must not replace that value.
+const FALSE_IS_UNKNOWN = { devices: ["name", "mac"], leases: ["hostname"] };
 
 const string = (value, location) => {
   if (typeof value !== "string") throw invalid(location, "a string");
@@ -243,11 +243,12 @@ const LIST_FIELDS = {
 export function controllerFieldValue(kind, field, value) {
   if (value === null) return { value, ignored: false };
   const check = CONTROLLER_FIELDS[kind][field];
-  let usable = currentValue(kind, field, value);
-  if (usable === null) return { value: null, ignored: false };
-  if (check.checkItem && Array.isArray(usable)) usable = usable.filter((item) => passes(check.checkItem, item));
+  const converted = currentValue(kind, field, value);
+  if (converted === null) return { value: null, ignored: false };
+  let usable = converted;
+  if (check.checkItem && Array.isArray(converted)) usable = converted.filter((item) => passes(check.checkItem, item));
   if (!passes(check, usable)) return { value: undefined, ignored: true };
-  const ignored = Array.isArray(usable) && usable.length < [value].flat().length;
+  const ignored = Array.isArray(converted) && usable.length < converted.length;
   // Bridge data may hold credentials, so only the known port fields are stored.
   if (field === "ports") usable = usable.map((item) => Object.fromEntries(Object.entries(item).filter(([key]) => Object.hasOwn(portFields, key))));
   return { value: usable, ignored };
@@ -293,13 +294,14 @@ function recordWithCurrentTypes(kind, item) {
 }
 
 function withUsablePorts(service) {
-  return Array.isArray(service?.ports) ? { ...service, ports: service.ports.filter((item) => passes(port, item)) } : service;
+  if (!isRecord(service) || service.ports === undefined) return service;
+  return { ...service, ports: Array.isArray(service.ports) ? service.ports.filter((item) => passes(port, item)) : null };
 }
 
 /**
- * Converts the values of text fields to valid Unicode text. A name of false, a
- * null or false list item, and false or an empty string instead of a list mean
- * that there is no value. Other text instead of a list is its only item.
+ * Converts the values of text fields to valid Unicode text. A null or
+ * false list item, and false or an empty string instead of a list, mean that
+ * there is no value. Other text instead of a list is its only item.
  */
 function currentValue(kind, field, value) {
   const convert = TEXT_FIELDS[kind].includes(field) ? asText : (item) => item;
@@ -308,7 +310,7 @@ function currentValue(kind, field, value) {
     if (!Array.isArray(value) && typeof value !== "string") return value;
     return [value].flat().filter((item) => item !== null && item !== false).map(convert);
   }
-  return value === false && NAME_FIELDS[kind]?.includes(field) ? null : convert(value);
+  return value === false && FALSE_IS_UNKNOWN[kind]?.includes(field) ? null : convert(value);
 }
 
 function asText(value) {
