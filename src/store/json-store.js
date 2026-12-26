@@ -460,7 +460,7 @@ function sanitizeServiceSchedule(input) {
     updatedAt: validDate(input.updatedAt) ?? new Date().toISOString(),
     nextRunAt: validDate(input.nextRunAt) ?? new Date(Date.now() + intervalMinutes * 60_000).toISOString(),
     lastRunAt: validDate(input.lastRunAt),
-    lastStatus: ["running", "completed", "failed", "skipped"].includes(input.lastStatus) ? input.lastStatus : null,
+    lastStatus: ["running", "completed", "failed", "cancelled", "skipped"].includes(input.lastStatus) ? input.lastStatus : null,
     lastError: typeof input.lastError === "string" ? input.lastError.slice(0, 500) : null,
   };
 }

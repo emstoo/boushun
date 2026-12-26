@@ -1,18 +1,19 @@
 export class ServiceScheduler {
-  constructor({ store, run, now = () => new Date(), intervalMs = 30_000 } = {}) {
+  constructor({ store, run, now = () => new Date(), intervalMs = 30_000, reportError = console.error } = {}) {
     this.store = store;
     this.run = run;
     this.now = now;
     this.intervalMs = intervalMs;
+    this.reportError = reportError;
     this.timer = null;
     this.running = false;
   }
 
   start() {
     if (this.timer) return;
-    this.timer = setInterval(() => void this.tick(), this.intervalMs);
+    this.timer = setInterval(() => this.#wake(), this.intervalMs);
     this.timer.unref?.();
-    void this.tick();
+    this.#wake();
   }
 
   stop() {
@@ -35,6 +36,15 @@ export class ServiceScheduler {
     }
   }
 
+  // No caller awaits a timer tick, so an unhandled storage error would end the process.
+  #wake() {
+    this.tick().catch((error) => {
+      // JSON parser messages can quote stored observations; report only the error kind.
+      const kind = error?.code ?? error?.name ?? "unknown error";
+      this.reportError(`Unable to read or update service schedules (${kind}). Check the data directory; retrying in ${this.intervalMs / 1_000} seconds.`);
+    });
+  }
+
   async #runOne(schedule, now) {
     const nextRunAt = new Date(now.getTime() + schedule.intervalMinutes * 60_000).toISOString();
     await this.store.updateServiceScheduleRuntime(schedule.id, {
@@ -47,6 +57,10 @@ export class ServiceScheduler {
       await this.run(schedule);
       await this.store.updateServiceScheduleRuntime(schedule.id, { lastStatus: "completed", lastError: null });
     } catch (error) {
+      if (error?.code === "SCAN_CANCELLED") {
+        await this.store.updateServiceScheduleRuntime(schedule.id, { lastStatus: "cancelled", lastError: null });
+        return;
+      }
       const busy = error?.code === "SCAN_ACTIVE";
       await this.store.updateServiceScheduleRuntime(schedule.id, {
         lastStatus: busy ? "skipped" : "failed",

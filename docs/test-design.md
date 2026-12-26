@@ -255,6 +255,7 @@ Fixtures include an unchanged STALE neighbor, REACHABLE/PERMANENT/NOARP entries,
 | SCH-06 | P1 | A new port appears after a comparable baseline | Create one unread notification tied to the schedule |
 | SCH-07 | P1 | Baseline differs, the port already existed, or fingerprint repeats | Do not create a notification or duplicate it |
 | SCH-08 | P1 | Mark selected/all notifications read and exceed retention | Set readAt only on selected items and retain the latest 200 entries |
+| SCH-09 | P0 | State cannot be read or written when the scheduler wakes | Keep the process running, report the error kind without state content, and check again at the next interval |
 
 ### 5.9 Store, database, and backups
 
