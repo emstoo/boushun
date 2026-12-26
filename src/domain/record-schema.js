@@ -16,8 +16,8 @@ const TEXT_FIELDS = {
   services: ["id", "name", "namespace", "kind", "addresses", "evidenceIds"],
   leases: ["address", "hostname"],
 };
-// Fields that connect records, so every value must stay distinct.
-const REFERENCE_FIELDS = ["id", "source", "target"];
+// Fields that another source may also supply, so false must not replace its value.
+const NAME_FIELDS = { devices: ["name"], leases: ["hostname"] };
 
 const string = (value, location) => {
   if (typeof value !== "string") throw invalid(location, "a string");
@@ -155,8 +155,8 @@ const port = record({}, portFields);
 
 const serviceFields = {
   id: identifier,
-  name: string,
-  namespace: string,
+  name: identifier,
+  namespace: identifier,
   kind: string,
   addresses: list(identifier),
   clusterAddresses: list(text),
@@ -244,10 +244,10 @@ export function controllerFieldValue(kind, field, value) {
   if (value === null) return { value, ignored: false };
   const check = CONTROLLER_FIELDS[kind][field];
   let usable = currentValue(kind, field, value);
-  if (usable === null) return { value: undefined, ignored: true };
+  if (usable === null) return { value: null, ignored: false };
   if (check.checkItem && Array.isArray(usable)) usable = usable.filter((item) => passes(check.checkItem, item));
   if (!passes(check, usable)) return { value: undefined, ignored: true };
-  const ignored = Array.isArray(value) && usable.length < value.length;
+  const ignored = Array.isArray(usable) && usable.length < [value].flat().length;
   // Bridge data may hold credentials, so only the known port fields are stored.
   if (field === "ports") usable = usable.map((item) => Object.fromEntries(Object.entries(item).filter(([key]) => Object.hasOwn(portFields, key))));
   return { value: usable, ignored };
@@ -297,23 +297,23 @@ function withUsablePorts(service) {
 }
 
 /**
- * Converts numbers and booleans in text fields to text. A false name, unlike a
- * false id, a null or false list item, and an empty string instead of a list
- * mean that there is no value.
+ * Converts the values of text fields to valid Unicode text. A name of false, a
+ * null or false list item, and false or an empty string instead of a list mean
+ * that there is no value. Other text instead of a list is its only item.
  */
 function currentValue(kind, field, value) {
-  const isText = TEXT_FIELDS[kind].includes(field);
+  const convert = TEXT_FIELDS[kind].includes(field) ? asText : (item) => item;
   if (LIST_FIELDS[kind].includes(field)) {
-    if (!Array.isArray(value)) return value === "" ? null : value;
-    const items = value.filter((item) => item !== null && item !== false);
-    return isText ? items.map(asText) : items;
+    if (value === false || value === "") return null;
+    if (!Array.isArray(value) && typeof value !== "string") return value;
+    return [value].flat().filter((item) => item !== null && item !== false).map(convert);
   }
-  if (!isText) return value;
-  return value === false && !REFERENCE_FIELDS.includes(field) ? null : asText(value);
+  return value === false && NAME_FIELDS[kind]?.includes(field) ? null : convert(value);
 }
 
 function asText(value) {
-  return Number.isFinite(value) || typeof value === "boolean" ? String(value) : value;
+  if (Number.isFinite(value) || typeof value === "boolean") return String(value);
+  return typeof value === "string" ? value.toWellFormed() : value;
 }
 
 function passes(check, value) {

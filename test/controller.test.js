@@ -82,20 +82,20 @@ test("[EXT-06, EXT-07] a controller value of false is not a name, and one unusab
   t.after(() => rm(directory, { recursive: true, force: true }));
   const exportPath = path.join(directory, "lists.json");
   await writeFile(exportPath, JSON.stringify({
-    devices: [{ id: "device:a", name: false, addresses: ["192.168.50.7", null] }, { id: false, name: true, addresses: ["192.168.50.8"] }],
-    links: [{ source: "device:a", target: false, layer: false }],
-    services: [{ id: "service:a", name: "cam\ud83d", addresses: ["192.168.50.7", null], clusterAddresses: [null, false] }],
+    devices: [{ id: "device:a", name: false, addresses: ["192.168.50.7", {}, null] }, { id: false, name: true, addresses: "192.168.50.8" }],
+    links: [{ source: false, target: "device:a", layer: false }],
+    services: [{ id: "service:a", name: "cam\ud83d", addresses: ["192.168.50.7", null], clusterAddresses: [{}, false] }],
   }));
 
   const result = await collectControllerSnapshots([exportPath], "2026-08-31T00:00:00.000Z");
   const [device, unnamed] = result.devices;
   // An id is a reference, so the device and its links must keep the same one.
-  assert.deepEqual([unnamed.id, unnamed.name, result.links[0].target], ["false", "true", "false"]);
-  assert.equal(Object.hasOwn(device, "name"), false);
+  assert.deepEqual([unnamed.id, unnamed.name, unnamed.addresses, result.links[0].source], ["false", "true", ["192.168.50.8"], "false"]);
+  assert.equal(device.name, null);
   assert.deepEqual(device.addresses, ["192.168.50.7"]);
   const [service] = result.services;
-  assert.equal(service.name, "cam\ud83d");
+  assert.equal(service.name, "cam\ufffd");
   assert.deepEqual([service.addresses, service.clusterAddresses], [["192.168.50.7"], []]);
-  assert.deepEqual(result.warnings, ["devices name", "devices addresses", "links layer", "services addresses", "services clusterAddresses"]
+  assert.deepEqual(result.warnings, ["devices addresses", "services addresses", "services clusterAddresses"]
     .map((field) => `Controller export ${exportPath}: ignored invalid ${field} values`));
 });
