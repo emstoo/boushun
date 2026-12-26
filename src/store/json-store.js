@@ -1,7 +1,7 @@
 import { chmod, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { orderedIdentityOperations } from "../domain/identity-operations.js";
-import { assertImportableNotifications, assertImportableOverrides, assertImportableSettings, assertImportableSnapshot, withTextIdentifiers } from "../domain/record-schema.js";
+import { assertImportableNotifications, assertImportableOverrides, assertImportableSettings, assertImportableSnapshot, withCurrentTypes } from "../domain/record-schema.js";
 
 const EMPTY_OVERRIDES = Object.freeze({ devices: {}, merges: [], splits: [], audit: [] });
 const EMPTY_STATE = Object.freeze({ version: 2, snapshots: [], layout: {}, overrides: EMPTY_OVERRIDES, settings: { interfaces: {}, serviceSchedules: [] }, notifications: [] });
@@ -333,7 +333,7 @@ function validateDatabaseImport(input, maxSnapshots) {
   if (![1, 2].includes(candidate.version)) throw badRequest("Database version must be 1 or 2");
   if (!Array.isArray(candidate.snapshots)) throw badRequest("Database snapshots must be an array");
   if (candidate.snapshots.length > maxSnapshots) throw badRequest(`Database contains more than ${maxSnapshots} snapshots`);
-  candidate = { ...candidate, snapshots: candidate.snapshots.map(withTextIdentifiers) };
+  candidate = { ...candidate, snapshots: candidate.snapshots.map(withCurrentTypes) };
   for (const snapshot of candidate.snapshots) assertImportableSnapshot(snapshot);
   if (candidate.layout !== undefined && !isRecord(candidate.layout)) throw badRequest("Database layout must be an object");
   if (candidate.overrides !== undefined && !isRecord(candidate.overrides)) throw badRequest("Database overrides must be an object");
@@ -383,7 +383,7 @@ function normalizeState(state) {
   const identityOperations = normalizeIdentityOperations(overrides);
   return {
     version: 2,
-    snapshots: Array.isArray(state?.snapshots) ? state.snapshots : [],
+    snapshots: Array.isArray(state?.snapshots) ? state.snapshots.map(withCurrentTypes) : [],
     layout: state?.layout && typeof state.layout === "object" ? state.layout : {},
     overrides: {
       devices: overrides.devices && typeof overrides.devices === "object" ? overrides.devices : {},

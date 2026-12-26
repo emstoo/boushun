@@ -5,6 +5,7 @@ import os from "node:os";
 import { assertSafeScanCIDR, hostAddresses, parseCIDR } from "../domain/ipv4.js";
 import { resolveInterfacePolicy } from "../domain/interface-policy.js";
 import { normalizeMac } from "../domain/mac.js";
+import { leaseText } from "../domain/record-schema.js";
 import { runCommand } from "../lib/command.js";
 
 const DEFAULT_DHCP_LEASE_PATHS = [
@@ -350,8 +351,8 @@ export function parseLeaseDocument(text, source = "lease-file") {
       return records.map((item) => ({
         expiresAt: Number(item.expire ?? item.expiresAt) || null,
         mac: normalizeMac(item["hw-address"] ?? item.mac ?? item.hwAddress),
-        address: item["ip-address"] ?? item.address ?? item.ip,
-        hostname: item.hostname ?? null,
+        address: leaseText(item["ip-address"] ?? item.address ?? item.ip),
+        hostname: leaseText(item.hostname),
         source,
       })).filter((item) => item.address);
     } catch {

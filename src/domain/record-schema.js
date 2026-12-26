@@ -8,15 +8,14 @@
  * collectors may leave out or set to null stay optional.
  */
 
-// Snapshot ids become a URL path segment and the quoted file name of the JSON
-// export: printable ASCII without quotes and backslashes, and not a dot segment.
-const SNAPSHOT_ID = /^(?!\.{1,2}$)[\x20\x21\x23-\x5b\x5d-\x7e]{1,200}$/;
-
 // Fields that must be text for sorting, searching, or percent-encoding, but that
-// controller exports may supply as numbers.
-const NUMERIC_TEXT_FIELDS = new Set([
-  "id", "name", "source", "target", "layer", "interface", "namespace", "kind", "addresses", "evidenceIds",
-]);
+// controller exports and JSON lease files may supply as numbers.
+const TEXT_FIELDS = {
+  devices: ["id", "name", "interface", "addresses", "evidenceIds"],
+  links: ["id", "source", "target", "layer", "evidenceIds"],
+  services: ["id", "name", "namespace", "kind", "addresses", "evidenceIds"],
+  leases: ["address", "hostname"],
+};
 
 const string = (value, location) => {
   if (typeof value !== "string") throw invalid(location, "a string");
@@ -98,6 +97,7 @@ const evidence = record({ type: string }, {
 
 const linkFields = {
   id: text,
+  name: text,
   source: identifier,
   target: identifier,
   layer: string,
@@ -133,6 +133,7 @@ const endpoint = record({ address: identifier, port: number }, {
 
 const serviceScan = record({ ports: list(number) }, {
   method: string,
+  preset: text,
   cidr: string,
   targetCount: number,
   portCount: number,
@@ -144,6 +145,9 @@ const serviceScan = record({ ports: list(number) }, {
   outcomeCounts: record({}),
 });
 
+const portFields = { name: text, protocol: text, port: text, nodePort: text };
+const port = record({}, portFields);
+
 const serviceFields = {
   id: identifier,
   name: identifier,
@@ -151,7 +155,7 @@ const serviceFields = {
   kind: string,
   addresses: list(identifier),
   clusterAddresses: list(text),
-  ports: list(record({}, { protocol: text, port: text, nodePort: text })),
+  ports: list(port),
   evidenceIds,
 };
 
@@ -192,6 +196,7 @@ const snapshot = record({}, {
   scan: record({}, {
     method: string,
     cidr: string,
+    ports: list(number),
     responsiveCount: number,
     probes: list(record({ address: identifier }, { result: string, observedAt: date, evidenceId: string })),
   }),
@@ -225,44 +230,83 @@ const notifications = list(record({}, { address: text, port: text }));
 
 const CONTROLLER_FIELDS = { devices: deviceFields, links: linkFields, services: serviceFields };
 
-/** Returns the value to store for a controller export field, or undefined when no reader can use it. */
+/** Returns the usable part of a controller export field and whether anything unusable was left out. */
 export function controllerFieldValue(kind, field, value) {
-  if (value === null) return null;
-  const converted = NUMERIC_TEXT_FIELDS.has(field) ? numbersToText(value) : value;
+  if (value === null) return { value, ignored: false };
+  let usable = TEXT_FIELDS[kind].includes(field) ? numbersToText(value) : value;
+  if (field === "ports" && Array.isArray(value)) {
+    // Bridge data may hold credentials, so only the known port fields are stored.
+    usable = value.filter(isUsablePort).map((port) => Object.fromEntries(Object.entries(port).filter(([key]) => Object.hasOwn(portFields, key))));
+  }
+  if (!passes(CONTROLLER_FIELDS[kind][field], usable)) return { value: undefined, ignored: true };
+  return { value: usable, ignored: field === "ports" && usable.length < value.length };
+}
+
+/** Returns a value from a lease file as text, or null when it is neither text nor a number. */
+export function leaseText(value) {
+  const converted = numbersToText(value);
+  return typeof converted === "string" ? converted : null;
+}
+
+/**
+ * Adapts a snapshot from a release that stored controller and lease values
+ * unchanged: numeric names and ids become text, and unusable ports are removed.
+ */
+export function withCurrentTypes(snapshot) {
+  if (!isRecord(snapshot)) return snapshot;
+  const result = { ...snapshot };
+  convertList(result, "devices", (item) => recordWithText("devices", item));
+  convertList(result, "explicitLinks", (item) => recordWithText("links", item));
+  if (isRecord(snapshot.controller)) {
+    result.controller = { ...snapshot.controller };
+    convertList(result.controller, "services", (item) => withUsablePorts(recordWithText("services", item)));
+  }
+  if (isRecord(snapshot.discovery)) {
+    result.discovery = { ...snapshot.discovery };
+    convertList(result.discovery, "dhcp", (item) => recordWithText("leases", item));
+  }
+  return result;
+}
+
+function convertList(owner, key, convert) {
+  if (Array.isArray(owner[key])) owner[key] = owner[key].map(convert);
+}
+
+function recordWithText(kind, item) {
+  if (!isRecord(item)) return item;
+  const numeric = TEXT_FIELDS[kind].filter((field) => [item[field]].flat().some(isNumberOrBoolean));
+  return numeric.length ? { ...item, ...Object.fromEntries(numeric.map((field) => [field, numbersToText(item[field])])) } : item;
+}
+
+function withUsablePorts(service) {
+  return Array.isArray(service?.ports) ? { ...service, ports: service.ports.filter(isUsablePort) } : service;
+}
+
+function isUsablePort(value) {
+  return passes(port, value);
+}
+
+function numbersToText(value) {
+  const convert = (item) => (isNumberOrBoolean(item) ? String(item) : item);
+  return Array.isArray(value) ? value.map(convert) : convert(value);
+}
+
+function isNumberOrBoolean(value) {
+  return Number.isFinite(value) || typeof value === "boolean";
+}
+
+function passes(check, value) {
   try {
-    CONTROLLER_FIELDS[kind][field](converted, field);
-    return converted;
+    check(value, "");
+    return true;
   } catch (error) {
-    if (error.code === "BAD_REQUEST") return undefined;
+    if (error.code === "BAD_REQUEST") return false;
     throw error;
   }
 }
 
-/** Converts numeric names and ids that releases up to v0.2.1 stored from controller exports. */
-export function withTextIdentifiers(snapshot) {
-  if (!isRecord(snapshot)) return snapshot;
-  const result = { ...snapshot };
-  for (const key of ["devices", "explicitLinks"]) if (Array.isArray(result[key])) result[key] = result[key].map(recordWithText);
-  if (Array.isArray(result.controller?.services)) {
-    result.controller = { ...result.controller, services: result.controller.services.map(recordWithText) };
-  }
-  return result;
-}
-
-function recordWithText(value) {
-  if (!isRecord(value)) return value;
-  const result = { ...value };
-  for (const field of NUMERIC_TEXT_FIELDS) if (Object.hasOwn(result, field)) result[field] = numbersToText(result[field]);
-  return result;
-}
-
-function numbersToText(value) {
-  const convert = (item) => (["number", "boolean"].includes(typeof item) ? String(item) : item);
-  return Array.isArray(value) ? value.map(convert) : convert(value);
-}
-
 export function assertImportableSnapshot(value) {
-  if (!isRecord(value) || typeof value.id !== "string" || !SNAPSHOT_ID.test(value.id)) {
+  if (!isRecord(value) || !isSnapshotId(value.id)) {
     throw badRequest("Every snapshot must have a valid id");
   }
   if (typeof value.observedAt !== "string" || !Number.isFinite(Date.parse(value.observedAt))) {
@@ -281,6 +325,11 @@ export function assertImportableSettings(value) {
 
 export function assertImportableNotifications(value) {
   describe("Database", () => notifications(value, "notifications"));
+}
+
+// Snapshot ids become a URL path segment, so they must be encodable and not a dot segment.
+function isSnapshotId(value) {
+  return typeof value === "string" && value.isWellFormed() && value.length > 0 && value.length <= 200 && ![".", ".."].includes(value);
 }
 
 function describe(subject, check) {

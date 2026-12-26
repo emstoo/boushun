@@ -57,11 +57,10 @@ function normalizeRecords(input, fields, label, filePath, warnings) {
     }
     return [Object.fromEntries(fields.flatMap((field) => {
       if (!Object.hasOwn(record, field)) return [];
-      const value = controllerFieldValue(label, field, structuredClone(record[field]));
-      if (value !== undefined) return [[field, value]];
+      const { value, ignored } = controllerFieldValue(label, field, structuredClone(record[field]));
       const warning = `Controller export ${filePath}: ignored invalid ${label} ${field} values`;
-      if (!warnings.includes(warning)) warnings.push(warning);
-      return [];
+      if (ignored && !warnings.includes(warning)) warnings.push(warning);
+      return value === undefined ? [] : [[field, value]];
     }))];
   });
 }

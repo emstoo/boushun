@@ -22,7 +22,7 @@ test("[TOP-12] every view places nodes whose ids match inherited object members"
   const members = ["__proto__", "constructor"].map((id) => ({ id, role: "host", label: id }));
   for (const view of ["physical", "logical", "services"]) {
     const positions = computeTopologyLayout(members, [], view, {});
-    for (const { id } of members) assert.ok(Number.isFinite(positions[id].x) && Number.isFinite(positions[id].y), `${view} ${id}`);
+    for (const { id } of members) assert.ok(Object.hasOwn(positions, id) && Number.isFinite(positions[id].x) && Number.isFinite(positions[id].y), `${view} ${id}`);
   }
 });
 

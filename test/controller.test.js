@@ -21,7 +21,7 @@ test("[EXT-06, EXT-08, API-11] controller exports retain schema fields without e
       vendorCredential: marker,
     }],
     links: [{ source: "device:switch-1", target: "device:ap-1", relation: "controller-uplink", privateData: marker }],
-    services: [{ id: "service:web", name: "Web", ports: [{ protocol: "TCP", port: 443 }], password: marker }],
+    services: [{ id: "service:web", name: "Web", ports: [{ protocol: "TCP", port: 443, password: marker }], password: marker }],
   }));
 
   const result = await collectControllerSnapshots([exportPath], "2026-08-31T00:00:00.000Z");
@@ -58,7 +58,7 @@ test("[EXT-06, EXT-07] controller fields are stored as text or ignored when no r
       { id: "device:b", name: null, addresses: ["192.168.50.8"], role: ["host"] },
     ],
     links: [{ source: 7, target: "device:b", layer: 2 }],
-    services: [{ id: 12, name: 53, ports: 5 }],
+    services: [{ id: 12, name: 53, ports: 5 }, { id: "service:b", ports: [443, { port: 80, nodePort: "30080", protocol: {} }, { port: 53, protocol: "UDP" }] }],
   }));
 
   const result = await collectControllerSnapshots([exportPath], "2026-08-31T00:00:00.000Z");
@@ -70,6 +70,7 @@ test("[EXT-06, EXT-07] controller fields are stored as text or ignored when no r
   assert.equal(result.services[0].id, "12");
   assert.equal(result.services[0].name, "53");
   assert.equal(Object.hasOwn(result.services[0], "ports"), false);
+  assert.deepEqual(result.services[1].ports, [{ protocol: "UDP", port: 53 }]);
   assert.deepEqual(result.warnings, [
     `Controller export ${exportPath}: ignored invalid devices role values`,
     `Controller export ${exportPath}: ignored invalid services ports values`,

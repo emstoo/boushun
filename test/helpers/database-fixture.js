@@ -35,8 +35,8 @@ export function completeSnapshot(id, minute) {
     evidence: demo.evidence.filter((item) => item.id === evidenceIds[0]),
     explicitLinks: [{ ...demo.explicitLinks[0], target: self.id, addresses: self.addresses }],
     scan: { ...demo.scan, method: "icmp-echo", probes: demo.scan.probes.slice(0, 1) },
-    tcpServices: { ...demo.tcpServices, endpoints: demo.tcpServices.endpoints.slice(0, 1) },
-    udpServices: { ...demo.udpServices, endpoints: demo.udpServices.endpoints.slice(0, 1), uncertainEndpoints: demo.udpServices.uncertainEndpoints.slice(0, 1) },
+    tcpServices: { ...demo.tcpServices, preset: "lan-common", customPorts: "", endpoints: demo.tcpServices.endpoints.slice(0, 1) },
+    udpServices: { ...demo.udpServices, preset: "safe-common", customPorts: "", endpoints: demo.udpServices.endpoints.slice(0, 1), uncertainEndpoints: demo.udpServices.uncertainEndpoints.slice(0, 1) },
     discovery: {
       dhcp: [{ address: "192.168.50.101", hostname: "laptop.demo.test", mac: "02:00:00:00:01:01", source: "dhcp", evidenceIds }],
       mdns: [{ ...announcement, hostname: "camera.local" }],

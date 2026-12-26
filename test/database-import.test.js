@@ -62,8 +62,8 @@ test("[DB-08] damaged records are rejected with their location and without chang
     await assertRejected({ version: 2, snapshots: [], notifications: damaged }, `Database notifications[0].${location} must be`);
   }
 
-  // Snapshot ids become a URL path segment and a quoted file name.
-  for (const id of ["line\nbreak", 'quote"', "back\\slash", ".."]) {
+  // Snapshot ids become a URL path segment, which cannot be a dot segment.
+  for (const id of ["\ud800", "", "..", 5]) {
     await assertRejected({ version: 2, snapshots: [{ ...valid, id }] }, "Every snapshot must have a valid id");
   }
   assert.deepEqual(await store.read(), before);
@@ -155,9 +155,52 @@ test("[DB-06, EXT-06] numeric controller names and ids stay importable and are s
   assert.ok(state.inventory.services.some((service) => service.id === "12" && service.name === "53"));
 });
 
+test("[DB-06] snapshot ids outside ASCII stay usable and never reach the export file name", async (t) => {
+  const { baseUrl } = await startServer(t);
+  for (const id of ["caf\u00e9", "\u7aef\u672b", 'quote"; filename="other.html', "line\nbreak"]) {
+    const database = { version: 2, snapshots: [completeSnapshot(id, 1)] };
+    const imported = await post(`${baseUrl}/api/database/import`, { database, confirmation: "IMPORT" });
+    assert.equal(imported.status, 200, `${id}: ${await imported.text()}`);
+    const exported = await fetch(`${baseUrl}/api/export`);
+    assert.equal(exported.status, 200, id);
+    assert.match(exported.headers.get("content-disposition"), /^attachment; filename="boushun-[\w.:-]+\.json"$/);
+    assert.equal((await exported.json()).snapshot.id, id);
+    assert.equal((await fetch(`${baseUrl}/api/history/${encodeURIComponent(id)}`)).status, 200, id);
+  }
+});
+
+test("[DB-06] an import removes unusable controller ports and keeps other values unchanged", async (t) => {
+  const { baseUrl, store } = await startServer(t);
+  const base = completeSnapshot("snapshot:ports", 1);
+  const snapshot = {
+    ...base,
+    devices: [{ ...base.devices[0], kind: 7 }],
+    controller: { services: [{ id: "service:a", name: "a", ports: [443, null, { port: 80, vendor: 1 }] }] },
+  };
+  const imported = await post(`${baseUrl}/api/database/import`, { database: { version: 2, snapshots: [snapshot] }, confirmation: "IMPORT" });
+  assert.equal(imported.status, 200, await imported.text());
+  const [stored] = (await store.read()).snapshots;
+  assert.equal(stored.devices[0].kind, 7);
+  assert.deepEqual(stored.controller.services[0].ports, [{ port: 80, vendor: 1 }]);
+});
+
+test("[DB-05] a device with a stored numeric id stays the same device after the next collection", async (t) => {
+  const { baseUrl, store } = await startServer(t);
+  const base = completeSnapshot("snapshot:numeric", 1);
+  const device = { name: "AP", mac: "02:00:00:00:00:77", addresses: ["192.168.50.77"] };
+  await store.saveSnapshot({ ...base, devices: [...base.devices, { ...device, id: 7 }] });
+  await store.saveSnapshot({ ...base, id: "snapshot:text", devices: [...base.devices, { ...device, id: "7" }] });
+  const { diff } = await (await fetch(`${baseUrl}/api/compare?from=snapshot:numeric&to=snapshot:text`)).json();
+  assert.deepEqual([diff.added, diff.removed], [[], []]);
+  const timeline = await (await fetch(`${baseUrl}/api/mac-timelines/${device.mac}`)).json();
+  assert.equal(timeline.summary.branchCount, 1);
+});
+
 test("[DB-06] snapshots from the real collectors can be exported and imported again", async (t) => {
   const { baseUrl, directory, store } = await startServer(t);
   const collected = await collectWithSparseSources(directory);
+  const hostnames = collected[1].discovery.dhcp.map(({ hostname }) => hostname);
+  assert.deepEqual(hostnames, [null, "7", null]);
   for (const snapshot of collected) await store.saveSnapshot(snapshot);
   const exported = await (await fetch(`${baseUrl}/api/database/export`)).json();
   const response = await post(`${baseUrl}/api/database/import/preview`, { database: exported });
@@ -207,6 +250,7 @@ async function collectWithSparseSources(directory) {
   ];
   const options = {
     dataDirectory: directory,
+    dhcpLeasePaths: ["dnsmasq.leases", "kea.json"],
     ouiPath: path.join(directory, "missing-oui.csv"),
     controllerSnapshotPaths: [controllerPath, path.join(directory, "missing-controller.json")],
     allowedCIDRs: ["192.168.50.0/24"],
@@ -216,7 +260,10 @@ async function collectWithSparseSources(directory) {
       if (args.at(-1) === "192.168.50.1") return { stdout: "" };
       throw Object.assign(new Error("timeout"), { code: 1 });
     },
-    textReader: async (file) => (file === "/etc/resolv.conf" ? "nameserver 192.168.50.1\n" : "1 02:00:00:00:00:08 192.168.50.8 * *\n"),
+    textReader: async (file) => ({
+      "/etc/resolv.conf": "nameserver 192.168.50.1\n",
+      "kea.json": '{"leases":[{"ip-address":"192.168.50.7","hostname":7},{"ip-address":"192.168.50.11","hostname":{}}]}',
+    })[file] ?? "1 02:00:00:00:00:08 192.168.50.8 * *\n",
     reverseLookup: async () => [],
     kubernetesApi: {
       listNode: async () => ({ items: [{}, { metadata: { name: "node-1" }, status: { addresses: [{ type: "InternalIP", address: "192.168.50.1" }], conditions: [{ type: "Ready", status: "True" }] } }] }),

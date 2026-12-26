@@ -550,9 +550,11 @@ export async function createBoushunServer(options = {}) {
         const rawSnapshot = composeCurrentSnapshot(state.snapshots);
         const snapshot = projectSnapshot(rawSnapshot, state);
         const topologies = buildTopologyViews(snapshot, state.overrides, state.settings);
+        // Imported ids may contain characters that a header or a file name cannot hold.
+        const fileId = String(snapshot?.id ?? "empty").replace(/[^\w.:-]+/g, "_");
         response.writeHead(200, {
           "content-type": "application/json; charset=utf-8",
-          "content-disposition": `attachment; filename="boushun-${snapshot?.id ?? "empty"}.json"`,
+          "content-disposition": `attachment; filename="boushun-${fileId}.json"`,
           "cache-control": "no-store",
         });
         return response.end(`${JSON.stringify({ snapshot, inventory: snapshot?.inventory, topologies, overrides: state.overrides, settings: state.settings, notifications: state.notifications, sourceHealth: buildSourceHealth(rawSnapshot, state.snapshots), presence: buildPresence(state), tcpServiceObservation: buildTcpServiceObservation(state, snapshot), udpServiceObservation: buildUdpServiceObservation(state, snapshot) }, null, 2)}\n`);
