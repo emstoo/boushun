@@ -2,7 +2,7 @@ import path from "node:path";
 import { assertSafeScanCIDR, parseCIDR } from "../domain/ipv4.js";
 import { deviceIdInFile, exportLookup, linkIdInFile } from "../domain/controller-exports.js";
 import { deviceByAddress, isOtherDevice, ownDeviceId, sharesAddress, unusedDeviceId } from "../domain/device-match.js";
-import { haveDifferentMacs, isUnknownMac, normalizeMac } from "../domain/mac.js";
+import { haveDifferentMacs, isUnknownMac, normalizeEui64, normalizeMac } from "../domain/mac.js";
 import { collectLinux } from "./linux.js";
 import { collectKubernetes } from "./kubernetes.js";
 import { collectDiscovery } from "./discovery.js";
@@ -149,7 +149,7 @@ function applyController(snapshot, controller) {
   const exportOf = exportLookup(controller.evidence);
   const fileOf = (item) => exportOf(item)?.source;
   // Some devices have only an address of another kind, such as EUI-64. Their id can also mean a local device.
-  const hasOtherAddress = ({ id, mac }) => Boolean(mac) && !isUnknownMac(mac) && !localDevices.some((device) => device.id === id);
+  const hasOtherAddress = ({ id, mac }) => Boolean(mac && (id || normalizeEui64(mac))) && !isUnknownMac(mac) && !localDevices.some((device) => device.id === id);
   const addressesByMac = new Map([...Map.groupBy(controller.devices, (input) => normalizeMac(input.mac))]
     .map(([mac, items]) => [mac, items.flatMap((item) => item.addresses ?? [])]));
   const records = controller.devices.map((input) => {
@@ -234,18 +234,12 @@ function assignIds(records, localDevices, devices) {
   const differs = (left, right) => left.isLocal || right.isLocal || isOtherDevice(known(left), known(right), left.file !== right.file);
   const ambiguous = new Set([...claims].filter(([, items]) => items.some((left, index) => items.slice(index + 1).some((right) => differs(left, right)))).map(([id]) => id));
   for (const [device, { id }] of wantedIds) if (!ambiguous.has(id)) device.id = id;
-  for (const [device, { input, file }] of wantedIds) {
-    device.id ??= hasOwnId(input) ? unusedDeviceId(device, devices, ambiguous) : generatedId(input, file);
-  }
+  for (const [device, { input, file }] of wantedIds) device.id ??= unusedDeviceId(device, devices, ambiguous, generatedId(input, file));
 }
 
-/** Returns whether a device has an address from which every scan makes the same id. */
-function hasOwnId(input) {
-  return normalizeMac(input.mac) !== null || Boolean(input.addresses?.length);
-}
-
+/** Returns the id that a scan gives an exported device whose own id is missing or ambiguous. */
 function generatedId(input, file) {
-  return hasOwnId(input) ? ownDeviceId(input) : deviceIdInFile(input, file);
+  return normalizeMac(input.mac) || input.addresses?.length ? ownDeviceId(input) : deviceIdInFile(input, file);
 }
 
 /** Returns the first local device that has one of the addresses, in the order of the export. */

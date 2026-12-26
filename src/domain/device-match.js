@@ -33,10 +33,9 @@ export function ownDeviceId(device) {
   return mac || !device.addresses?.length ? `device:mac:${mac}` : `device:ip:${device.addresses[0]}`;
 }
 
-/** Returns such an id that none of the devices has and that is not reserved. */
-export function unusedDeviceId(device, devices, reserved = []) {
+/** Returns such an id, or another given one, with a number if one of the devices has it or it is reserved. */
+export function unusedDeviceId(device, devices, reserved = [], id = ownDeviceId(device)) {
   const used = new Set([...devices.map((item) => item.id), ...reserved]);
-  const id = ownDeviceId(device);
   let unused = id;
   for (let number = 2; used.has(unused); number += 1) unused = `${id}-${number}`;
   return unused;

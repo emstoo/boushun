@@ -256,6 +256,10 @@ test("[EXT-06] a device with an address that is not a MAC address is stored unde
   assert.equal(new Set(generated.values()).size, 2);
   for (const id of generated.values()) assert.match(id, /^device:controller:[0-9a-f]{16}$/);
   assert.deepEqual(new Map([...await ids(withoutId.toReversed())].reverse()), generated);
+  // Other text can be the same for several devices, so it does not identify one.
+  const texts = ["unknown", "N/A", "0x12", "00:00:00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff:ff:ff"];
+  assert.equal((await ids(texts.map((mac) => record(undefined, null, undefined, { name: mac, mac })))).size, 0);
+  assert.equal((await ids([record(undefined, null)])).size, 0);
   // The id can also be the one of a local device.
   const known = "device:mac:02:00:00:00:00:20";
   const local = await collectWithController([neighbor(20, 2)], [record("sw", 10), { ...sensor, id: known }], [link("x", "sw", known)]);
@@ -273,8 +277,22 @@ test("[EXT-06] the order of devices without a MAC and IP address does not change
   assert.match(expected.door, /^device:controller:[0-9a-f]{16}$/);
   assert.notEqual(expected.door, expected.motion);
   // The text can be the same for devices whose address is unknown.
-  const unknown = await ids(eui("door", 77, { mac: "unknown" }), eui("motion", 88, { mac: "unknown" }));
-  assert.notEqual(unknown.door, unknown.motion);
+  const unknown = ["door", "motion"].map((id) => eui(id, 77, { mac: "unknown" }));
+  const unknownIds = await ids(...unknown);
+  assert.equal(new Set(Object.values(unknownIds).filter((id) => id.startsWith("device:controller:"))).size, 2);
+  assert.deepEqual(await ids(...unknown.toReversed()), unknownIds);
+  // The notation of the address does not matter.
+  assert.equal((await ids(eui("door", "AB"))).door, (await ids(eui("door", "ab"))).door);
+  for (const mac of ["00-11-22-33-44-55-66-77", "0x0011223344556677"]) assert.equal((await ids(eui("door", 77, { mac }))).door, expected.door);
+  // A file can repeat an id. The address still tells the devices apart, whatever their order is.
+  const [front, back] = [eui("door", 77, { name: "front" }), eui("door", 88, { name: "back" })];
+  const repeated = await ids(front, back);
+  assert.deepEqual([repeated.front, await ids(back, front)], [expected.door, repeated]);
+  // No two devices get the same id, and a link does not choose one of them.
+  const same = await collectWithController([], [record("sw", 10), front, { ...front, name: "copy" }, ...others, record(expected.door, 40, [40], second)], [link("x", "sw", "door")]);
+  assert.equal(new Set(same.devices.map((device) => device.id)).size, same.devices.length);
+  assert.equal(same.devices.find((device) => device.mac === "02:00:00:00:00:40").id, expected.door);
+  assert.deepEqual([same.links, same.unresolved], [[], []]);
   // The same id in another file is another device.
   assert.notEqual((await ids(eui("door", 77, third))).door, expected.door);
   const { links } = await collectWithController([], [record("sw", 10), eui("door", 77), ...others], [link("x", "sw", "door")]);

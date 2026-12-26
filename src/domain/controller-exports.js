@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { normalizeEui64 } from "./mac.js";
 
 /**
  * Gives links of one controller export without an id one that depends only on
@@ -24,7 +25,8 @@ export function linkIdInFile(link, filePath) {
 
 /** Returns an id for a device of one file that has neither a MAC nor an IP address. */
 export function deviceIdInFile(device, filePath) {
-  return `device:controller:${digest([filePath, device.id ?? null, device.mac])}`;
+  const address = device.mac ? normalizeEui64(device.mac) : null;
+  return `device:controller:${digest([filePath, device.id ?? null, address])}`;
 }
 
 /** Returns a function that finds the evidence of the export file that a device or link was read from. */
