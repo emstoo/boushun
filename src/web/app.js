@@ -20,6 +20,11 @@ const NODE_TEXT_MAX_WIDTH = 153;
 
 const state = {
   payload: null,
+  // The layout in the database, the changes that are not saved yet, and both together.
+  savedPositions: {},
+  layoutRevision: 0,
+  layoutChanges: [],
+  layoutSaves: Promise.resolve(),
   positions: {},
   selected: null,
   search: "",
@@ -94,13 +99,8 @@ async function loadState() {
   dom["load-error"].classList.add("hidden");
   setLoading(true, "Loading observations", "Reading the local evidence store.");
   try {
-    const [payload, history, database] = await Promise.all([api("/api/state"), api("/api/history"), api("/api/database")]);
-    if (epoch !== state.epoch) return;
-    payload.database = database.summary;
-    payload.maxDatabaseImportBytes = database.maxImportBytes;
-    state.history = history;
-    applyPayload(payload);
-    if (payload.activeScan) {
+    const payload = await refreshPayload(epoch);
+    if (payload?.activeScan) {
       setLoading(false);
       await resumeScan(payload.activeScan);
     }
@@ -118,9 +118,28 @@ async function loadState() {
   }
 }
 
+/** Loads and shows the current state. Returns it, or null if the page was reset in the meantime. */
+async function refreshPayload(epoch) {
+  for (;;) {
+    const { layoutRevision } = state, databaseGeneration = state.payload?.databaseGeneration;
+    const [payload, history, database] = await Promise.all([api("/api/state"), api("/api/history"), api("/api/database")]);
+    if (epoch !== state.epoch) return null;
+    // If a layout was saved or another refresh showed another database during the request, the answer can be older.
+    if (layoutRevision !== state.layoutRevision || databaseGeneration !== state.payload?.databaseGeneration) continue;
+    payload.database = database.summary;
+    payload.maxDatabaseImportBytes = database.maxImportBytes;
+    state.history = history;
+    applyPayload(payload);
+    return payload;
+  }
+}
+
 function applyPayload(payload) {
+  // The dragged card belongs to a database that is gone.
+  if (state.payload && state.payload.databaseGeneration !== payload.databaseGeneration) cancelDrag();
+  state.savedPositions = payload.layout ?? {};
   state.payload = payload;
-  state.positions = { ...(payload.layout ?? {}) };
+  updatePositions();
   state.macTimelineIndex = null;
   state.macTimeline = null;
   state.macTimelineError = null;
@@ -439,17 +458,70 @@ function dragInterrupted(event) {
 async function dragEnd(event) {
   if (event.pointerId !== state.drag.pointerId) return;
   const { id, moved, positions } = state.drag;
-  // A refresh during the drag replaces state.positions, so the pin is set at the end.
-  if (moved) state.positions[`${state.view}:${id}`] = positions[id];
+  const pin = { [`${state.view}:${id}`]: positions[id] };
+  const save = moved ? saveLayout((saved) => ({ ...saved, ...pin })) : null;
   cancelDrag();
-  if (!moved) return;
+  if (!save) return;
   state.suppressClick = true;
   setTimeout(() => { state.suppressClick = false; }, 0);
   try {
-    await runtime.saveLayout(state.positions);
+    await save;
   } catch (error) {
     showToast(`Layout was not saved: ${error.message}`, true);
   }
+}
+
+async function resetLayout() {
+  // Without the stored pins, saving would remove those of all views.
+  if (!state.payload) return;
+  cancelDrag();
+  const view = `${state.view}:`;
+  const shownIds = new Set(state.payload.topology.nodes.map((item) => item.id));
+  const save = saveLayout((saved) => Object.fromEntries(Object.entries(saved).filter(([key]) =>
+    !key.startsWith(view) && !shownIds.has(key),
+  )));
+  renderGraph();
+  try {
+    await save;
+    showToast("Automatic layout restored.");
+  } catch (error) {
+    showToast(`Layout was not reset: ${error.message}`, true);
+  }
+}
+
+/**
+ * Shows the layout after `change` and saves it after all earlier changes. If
+ * that fails, the page shows the layout without the change again.
+ */
+function saveLayout(change) {
+  const { databaseGeneration } = state.payload;
+  state.layoutChanges.push({ change, databaseGeneration });
+  updatePositions();
+  const save = state.layoutSaves.then(async () => {
+    try {
+      // The page can load another database before and during the save.
+      const isGone = () => state.payload.databaseGeneration !== databaseGeneration;
+      if (isGone()) throw new Error("The database changed");
+      const positions = change(state.savedPositions);
+      await runtime.saveLayout(positions, databaseGeneration);
+      state.layoutRevision += 1;
+      if (!isGone()) state.savedPositions = positions;
+    } finally {
+      state.layoutChanges.shift();
+      const shown = JSON.stringify(state.positions);
+      updatePositions();
+      // Drawing the map replaces the cards, which would swallow a click at that moment.
+      if (JSON.stringify(state.positions) !== shown) renderGraph();
+    }
+  });
+  state.layoutSaves = save.catch(() => {});
+  return save;
+}
+
+function updatePositions() {
+  // Changes to a replaced database still wait for their rejection, but do not belong to the shown one.
+  state.positions = state.layoutChanges.filter((item) => item.databaseGeneration === state.payload.databaseGeneration)
+    .reduce((positions, { change }) => change(positions), state.savedPositions);
 }
 
 function viewportPoint(event) {
@@ -1701,16 +1773,7 @@ function bindEvents() {
   dom["device-editor"].addEventListener("submit", saveDeviceOverride);
   dom["merge-device"].addEventListener("click", mergeSelectedDevice);
   dom["split-device"].addEventListener("click", splitSelectedDevice);
-  dom["reset-layout"].addEventListener("click", async () => {
-    cancelDrag();
-    const currentIds = new Set(state.payload?.topology?.nodes.map((item) => item.id) ?? []);
-    state.positions = Object.fromEntries(Object.entries(state.positions).filter(([key]) =>
-      !key.startsWith(`${state.view}:`) && !currentIds.has(key),
-    ));
-    renderGraph();
-    await runtime.saveLayout({});
-    showToast("Automatic layout restored.");
-  });
+  dom["reset-layout"].addEventListener("click", resetLayout);
   dom["export-json"].addEventListener("click", () => {
     downloadExport("json");
   });
@@ -1973,12 +2036,8 @@ async function pollScan(id) {
     dom["loading-subtitle"].textContent = job.progress?.message || `${job.progress?.completed ?? 0}/${job.progress?.total ?? 0}`;
     dom["scan-progress"].value = job.progress?.percent ?? 0;
     if (job.status === "completed") {
-      const [payload, history, database] = await Promise.all([api("/api/state"), api("/api/history"), api("/api/database")]);
-      if (epoch !== state.epoch) return;
-      payload.database = database.summary;
-      payload.maxDatabaseImportBytes = database.maxImportBytes;
-      state.history = history;
-      applyPayload(payload);
+      const payload = await refreshPayload(epoch);
+      if (!payload) return;
       if (["tcp-services", "udp-services"].includes(job.input?.kind)) switchSection("ports");
       showToast(job.input?.kind === "tcp-services"
         ? "TCP service discovery completed."

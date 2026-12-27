@@ -43,3 +43,18 @@ test("[UI-03, UI-04] scan progress survives reload and cancellation restores the
     await demo.close();
   }
 });
+
+for (const profile of ["standard", "deep"]) test(`[UI-04] a completed ${profile} scan shows its result`, async ({ page }) => {
+  const demo = await startSyntheticDemoServer();
+  try {
+    await page.clock.setFixedTime(demo.demoTime);
+    await page.goto(demo.baseURL);
+    await page.locator("#open-scan-dialog").click();
+    await expect(page.locator("#scan-cidr")).toHaveValue("192.168.50.0/24");
+    await page.locator("#scan-profile").selectOption(profile);
+    await page.locator("#confirm-scan").click();
+    await expect(page.locator("#toast")).toHaveText(/^Check completed: \d+ responses, \d+ unconfirmed\./);
+  } finally {
+    await demo.close();
+  }
+});

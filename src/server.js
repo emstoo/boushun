@@ -163,14 +163,19 @@ export async function createBoushunServer(options = {}) {
       }
 
       if (request.method === "GET" && url.pathname === "/api/state") {
-        const state = await store.read();
+        let generation, state;
+        // An import or reset during the read would otherwise combine one database with the generation of the other.
+        do {
+          generation = databaseGeneration;
+          state = await store.read();
+        } while (databaseMutationActive || generation !== databaseGeneration);
         const rawSnapshot = composeCurrentSnapshot(state.snapshots);
         const rawPrevious = composeCurrentSnapshot(state.snapshots.slice(0, -1));
         const snapshot = projectSnapshot(rawSnapshot, state);
         const previous = projectSnapshot(rawPrevious, state);
         const topologies = buildTopologyViews(snapshot, state.overrides, state.settings);
         return json(response, 200, {
-          databaseGeneration: requestGeneration,
+          databaseGeneration: generation,
           snapshot,
           inventory: snapshot?.inventory ?? null,
           topology: topologies.logical,
@@ -450,6 +455,8 @@ export async function createBoushunServer(options = {}) {
 
       if (request.method === "PUT" && url.pathname === "/api/layout") {
         const body = await readJsonBody(request);
+        // A page that still shows a replaced database must not add its positions to the new one.
+        if (body.databaseGeneration !== undefined) assertGeneration(body.databaseGeneration);
         const layout = await store.saveLayout(body.positions);
         return json(response, 200, { layout });
       }

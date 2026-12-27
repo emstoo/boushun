@@ -29,7 +29,7 @@ This reference describes the loopback-only Node.js server, including the local s
 | `POST` | `/api/database/import/preview` | Validate and summarize a database without changing local state |
 | `POST` | `/api/database/import` | Replace the database after `IMPORT` confirmation and a local backup |
 | `POST` | `/api/database/reset` | Clear the database after `RESET` confirmation and a local backup |
-| `PUT` | `/api/layout` | Save pinned node positions |
+| `PUT` | `/api/layout` | Replace all pinned node positions. With the optional `databaseGeneration` from `/api/state`, the request is rejected with `409` if the database was imported or reset since then; a page that was loaded before a server restart may have to be reloaded |
 | `GET` | `/api/settings` | Interface policies |
 | `PUT`, `PATCH` | `/api/settings/interfaces/:name` | Control map, identity, and scan participation |
 | `PUT` | `/api/devices/:id/override` | Save name, role, and tags |
