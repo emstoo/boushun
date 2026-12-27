@@ -184,6 +184,133 @@ test("[UI-10] drag, pan, wheel, button zoom, and reset keep pins and viewport se
   await expect.poll(async () => Object.keys((await (await page.request.get(`${demo.baseURL}/api/state`)).json()).layout).length).toBe(0);
 });
 
+test("[UI-10, TOP-17] a card under a dragged card stays until the drop and then moves clear of it", async ({ page }) => {
+  await openDemo(page);
+  const dragged = page.locator(".graph-node", { hasText: "storage.demo.test" });
+  const id = await page.locator(".graph-node").evaluateAll((elements) =>
+    elements.findIndex((element) => !element.textContent.includes("storage.demo.test") && element.classList.contains("role-host")));
+  const covered = page.locator(".graph-node").nth(id);
+  const before = await covered.getAttribute("transform");
+  const target = await covered.locator(".node-card").boundingBox();
+  const start = await dragged.locator(".node-card").boundingBox();
+  const send = (type, x, y) => page.evaluate(([name, clientX, clientY]) =>
+    window.dispatchEvent(new PointerEvent(name, { bubbles: true, button: 0, clientX, clientY })), [type, x, y]);
+  await dragged.dispatchEvent("pointerdown", { button: 0, clientX: start.x + 20, clientY: start.y + 20 });
+  await send("pointermove", target.x + 30, target.y + 25);
+  await expect(covered).toHaveAttribute("transform", before);
+  const dropped = await dragged.getAttribute("transform");
+  await send("pointerup", target.x + 30, target.y + 25);
+  await expect(covered).not.toHaveAttribute("transform", before);
+  await expect(dragged).toHaveAttribute("transform", dropped);
+  await expect(page.locator("#detail-drawer")).toBeHidden();
+  const overlapping = await page.locator(".graph-node").evaluateAll((elements) => {
+    const boxes = elements.map((element) => element.querySelector(".node-card").getBoundingClientRect());
+    return boxes.flatMap((a, index) => boxes.slice(index + 1)
+      .filter((b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom)).length;
+  });
+  expect(overlapping).toBe(0);
+  await page.getByRole("button", { name: "Reset layout" }).click();
+  await expect(covered).toHaveAttribute("transform", before);
+});
+
+test("[UI-10, TOP-13] a refresh during a drag keeps the drop position, and a click or a view change pins nothing", async ({ page }) => {
+  await openDemo(page);
+  const node = page.locator(".graph-node", { hasText: "storage.demo.test" });
+  const send = (type, x, y, pointerId = 0) => page.evaluate(([name, clientX, clientY, id]) =>
+    window.dispatchEvent(new PointerEvent(name, { bubbles: true, button: 0, clientX, clientY, pointerId: id })), [type, x, y, pointerId]);
+  const layout = async () => (await (await page.request.get(`${demo.baseURL}/api/state`)).json()).layout;
+  const refresh = async () => {
+    await expect(page.locator("#passive-scan")).toBeEnabled();
+    // The refresh draws a new graph, so the marked one disappears when the new state is applied.
+    await page.locator(".graph-camera").evaluate((element) => element.setAttribute("data-outdated", ""));
+    await page.locator("#passive-scan").evaluate((element) => element.click());
+    await expect(page.locator(".graph-camera[data-outdated]")).toHaveCount(0);
+    await expect(page.locator("#loading-overlay")).toBeHidden();
+  };
+  const before = await node.getAttribute("transform");
+  const box = await node.locator(".node-card").boundingBox();
+
+  await node.dispatchEvent("pointerdown", { button: 0, clientX: box.x + 20, clientY: box.y + 20 });
+  await send("pointermove", box.x + 21, box.y + 21);
+  await send("pointerup", box.x + 21, box.y + 21);
+  await expect(node).toHaveAttribute("transform", before);
+  expect(await layout()).toEqual({});
+
+  await page.route("**/api/state", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), layout: { "logical:device:self": { x: 5, y: 900 } } } });
+  });
+  await node.dispatchEvent("pointerdown", { button: 0, clientX: box.x + 20, clientY: box.y + 20 });
+  await refresh();
+  await expect(page.locator(".graph-node.role-scanner")).toHaveAttribute("transform", "translate(5 900)");
+  await send("pointerup", box.x + 20, box.y + 20);
+  await page.unroute("**/api/state");
+  await refresh();
+  await expect(node).toHaveAttribute("transform", before);
+
+  await node.dispatchEvent("pointerdown", { button: 0, clientX: box.x + 20, clientY: box.y + 20 });
+  await send("pointermove", box.x + 60, box.y + 160);
+  const dragged = await node.getAttribute("transform");
+  expect(dragged).not.toBe(before);
+  await refresh();
+  await expect(node).toHaveAttribute("transform", dragged);
+  await send("pointerup", box.x + 60, box.y + 160);
+  await expect(node).toHaveAttribute("transform", dragged);
+  const [x, y] = dragged.match(/\d+/g).map(Number);
+  await expect.poll(layout).toEqual({ "logical:device:nas": { x, y } });
+  await page.getByRole("button", { name: "Reset layout" }).click();
+  await expect.poll(layout).toEqual({});
+
+  // A second finger on another card changes nothing.
+  await node.dispatchEvent("pointerdown", { button: 0, clientX: box.x + 20, clientY: box.y + 20 });
+  await send("pointermove", box.x + 60, box.y + 160);
+  await page.locator(".graph-node.role-scanner").dispatchEvent("pointerdown", { button: 0, clientX: 5, clientY: 5, pointerId: 2 });
+  await send("pointermove", 50, 50, 2);
+  await send("pointercancel", 50, 50, 2);
+  await send("pointerup", 50, 50, 2);
+  await expect(node).toHaveAttribute("transform", dragged);
+  expect(await layout()).toEqual({});
+  await send("pointerup", box.x + 60, box.y + 160);
+  await expect.poll(layout).toEqual({ "logical:device:nas": { x, y } });
+  await page.getByRole("button", { name: "Reset layout" }).click();
+  await expect.poll(layout).toEqual({});
+
+  for (const interrupt of [
+    () => send("pointercancel", box.x + 60, box.y + 160),
+    () => page.locator("#reset-layout").evaluate((element) => element.click()),
+    // The release was lost, and the same pointer presses another card.
+    () => page.locator(".graph-node.role-scanner").dispatchEvent("pointerdown", { button: 0, clientX: 5, clientY: 5 }),
+  ]) {
+    await node.dispatchEvent("pointerdown", { button: 0, clientX: box.x + 20, clientY: box.y + 20 });
+    await send("pointermove", box.x + 60, box.y + 160);
+    await expect(node).toHaveAttribute("transform", dragged);
+    await interrupt();
+    await expect(node).toHaveAttribute("transform", before);
+    await send("pointerup", box.x + 60, box.y + 160);
+    await expect(node).toHaveAttribute("transform", before);
+    expect(await layout()).toEqual({});
+  }
+
+  await page.locator("#map-view").selectOption("physical");
+  const physical = await node.getAttribute("transform");
+  await page.locator("#map-view").selectOption("logical");
+  await node.dispatchEvent("pointerdown", { button: 0, clientX: box.x + 20, clientY: box.y + 20 });
+  await send("pointermove", box.x + 60, box.y + 160);
+  await page.locator("#map-view").selectOption("physical");
+  await expect(node).toHaveAttribute("transform", physical);
+  await send("pointerup", box.x + 60, box.y + 160);
+  await expect(node).toHaveAttribute("transform", physical);
+  await page.locator("#map-view").selectOption("logical");
+  await node.dispatchEvent("pointerdown", { button: 0, clientX: box.x + 20, clientY: box.y + 20 });
+  await send("pointermove", box.x + 60, box.y + 160);
+  await page.locator('.nav-item[data-section="ports"]').evaluate((element) => element.click());
+  await send("pointermove", box.x + 80, box.y + 180);
+  await send("pointerup", box.x + 80, box.y + 180);
+  await page.locator('.nav-item[data-section="map"]').click();
+  await expect(node).toHaveAttribute("transform", before);
+  expect(await layout()).toEqual({});
+});
+
 test("[UI-05, UI-06, UI-07] service results and bounded custom-port previews stay distinct", async ({ page }) => {
   await openDemo(page);
   await page.locator('.nav-item[data-section="ports"]').click();

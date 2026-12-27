@@ -268,6 +268,12 @@ function renderGraph() {
   dom["graph-empty-copy"].textContent = emptyCopy[1];
 
   const positions = computeTopologyLayout(nodes, links, state.view, state.positions, { nodeWidth: NODE_WIDTH, nodeHeight: NODE_HEIGHT });
+  // Cards move away from a dragged card when it is dropped, not while it passes over them.
+  if (state.drag?.moved) {
+    for (const { id } of nodes) if (Object.hasOwn(state.drag.positions, id)) positions[id] = state.drag.positions[id];
+  } else if (state.drag) {
+    state.drag.positions = positions;
+  }
   const bounds = graphBounds(nodes, positions);
   svg.setAttribute("viewBox", `0 0 ${bounds.width} ${bounds.height}`);
   svg.replaceChildren();
@@ -341,7 +347,7 @@ function renderGraph() {
       [subtitle, node.subtitle || node.role],
     );
 
-    group.addEventListener("pointerdown", (event) => startDrag(event, node.id, position));
+    group.addEventListener("pointerdown", (event) => startDrag(event, node.id, positions));
     group.addEventListener("click", () => {
       if (!state.suppressClick) openDetail(node, "node");
     });
@@ -379,41 +385,66 @@ function edgePath(source, target) {
   return `M ${x1} ${y1} C ${x1} ${middleY}, ${x2} ${middleY}, ${x2} ${y2}`;
 }
 
-function startDrag(event, id, position) {
+function startDrag(event, id, positions) {
   if (event.button !== 0) return;
   event.stopPropagation();
+  if (state.drag) {
+    // Ignore a second finger. The same pointer can only press again if its release was lost, so end that drag.
+    if (event.pointerId === state.drag.pointerId) cancelDrag();
+    return;
+  }
   const point = worldGraphPoint(event);
   state.drag = {
     id,
-    offsetX: point.x - position.x,
-    offsetY: point.y - position.y,
-    startX: point.x,
-    startY: point.y,
+    pointerId: event.pointerId,
+    positions,
+    offsetX: point.x - positions[id].x,
+    offsetY: point.y - positions[id].y,
+    startX: event.clientX,
+    startY: event.clientY,
     moved: false,
   };
   window.addEventListener("pointermove", dragMove);
-  window.addEventListener("pointerup", dragEnd, { once: true });
+  window.addEventListener("pointerup", dragEnd);
+  window.addEventListener("pointercancel", dragInterrupted);
 }
 
 function dragMove(event) {
-  if (!state.drag) return;
+  if (event.pointerId !== state.drag.pointerId) return;
+  // A click with a slightly moving pointer must not pin the card. A refresh can change the graph coordinates, so compare the position on the screen.
+  if (!state.drag.moved && Math.hypot(event.clientX - state.drag.startX, event.clientY - state.drag.startY) <= 3) return;
+  state.drag.moved = true;
   const point = worldGraphPoint(event);
-  if (Math.hypot(point.x - state.drag.startX, point.y - state.drag.startY) > 3) {
-    state.drag.moved = true;
-  }
-  state.positions[`${state.view}:${state.drag.id}`] = {
+  state.drag.positions[state.drag.id] = {
     x: Math.max(5, Math.round(point.x - state.drag.offsetX)),
     y: Math.max(5, Math.round(point.y - state.drag.offsetY)),
   };
   renderGraph();
 }
 
-async function dragEnd() {
+/** Ends a drag without a new pin, for example because the view changes. */
+function cancelDrag() {
   window.removeEventListener("pointermove", dragMove);
-  if (!state.drag) return;
-  state.suppressClick = state.drag.moved;
+  window.removeEventListener("pointerup", dragEnd);
+  window.removeEventListener("pointercancel", dragInterrupted);
+  const moved = state.drag?.moved;
   state.drag = null;
-  if (state.suppressClick) setTimeout(() => { state.suppressClick = false; }, 0);
+  if (moved) renderGraph();
+}
+
+function dragInterrupted(event) {
+  if (event.pointerId === state.drag.pointerId) cancelDrag();
+}
+
+async function dragEnd(event) {
+  if (event.pointerId !== state.drag.pointerId) return;
+  const { id, moved, positions } = state.drag;
+  // A refresh during the drag replaces state.positions, so the pin is set at the end.
+  if (moved) state.positions[`${state.view}:${id}`] = positions[id];
+  cancelDrag();
+  if (!moved) return;
+  state.suppressClick = true;
+  setTimeout(() => { state.suppressClick = false; }, 0);
   try {
     await runtime.saveLayout(state.positions);
   } catch (error) {
@@ -1521,6 +1552,7 @@ function bindEvents() {
     renderGraph();
   });
   dom["map-view"].addEventListener("change", (event) => {
+    cancelDrag();
     state.view = event.target.value;
     state.layer = "all";
     dom["layer-filter"].value = "all";
@@ -1670,6 +1702,7 @@ function bindEvents() {
   dom["merge-device"].addEventListener("click", mergeSelectedDevice);
   dom["split-device"].addEventListener("click", splitSelectedDevice);
   dom["reset-layout"].addEventListener("click", async () => {
+    cancelDrag();
     const currentIds = new Set(state.payload?.topology?.nodes.map((item) => item.id) ?? []);
     state.positions = Object.fromEntries(Object.entries(state.positions).filter(([key]) =>
       !key.startsWith(`${state.view}:`) && !currentIds.has(key),
@@ -2049,6 +2082,8 @@ async function applyRecommendedSplit() {
 }
 
 function switchSection(section) {
+  // The size of a hidden map is zero, so pointer positions cannot be converted any more.
+  cancelDrag();
   document.querySelectorAll(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.section === section));
   dom["map-section"].classList.toggle("hidden", section !== "map");
   dom["ports-section"].classList.toggle("hidden", section !== "ports");

@@ -1,19 +1,24 @@
 const DEFAULT_NODE_WIDTH = 216;
 const DEFAULT_NODE_HEIGHT = 72;
+// Free space around a pinned card, so that automatic cards do not touch it.
+const PIN_CLEARANCE = 8;
 
 export function computeTopologyLayout(nodes, links, view, savedPositions = {}, options = {}) {
   const width = options.nodeWidth ?? DEFAULT_NODE_WIDTH;
   const height = options.nodeHeight ?? DEFAULT_NODE_HEIGHT;
-  const automatic = view === "physical"
-    ? physicalLayout(nodes, links, width, height)
-    : view === "services"
-      ? servicesLayout(nodes, links, width, height)
-      : logicalLayout(nodes, links, width, height);
   const saved = (key) => (Object.hasOwn(savedPositions, key) ? savedPositions[key] : undefined);
-  const result = positionMap();
+  const pins = new Map();
   for (const node of nodes) {
-    result[node.id] = saved(`${view}:${node.id}`) ?? saved(node.id) ?? automatic[node.id];
+    const pin = saved(`${view}:${node.id}`) ?? saved(node.id);
+    if (pin) pins.set(node.id, pin);
   }
+  const automatic = view === "physical"
+    ? physicalLayout(nodes, links, width, height, pins)
+    : view === "services"
+      ? servicesLayout(nodes, links, width, height, pins)
+      : logicalLayout(nodes, links, width, height, pins);
+  const result = positionMap();
+  for (const node of nodes) result[node.id] = pins.get(node.id) ?? automatic[node.id];
   return result;
 }
 
@@ -22,7 +27,7 @@ function positionMap() {
   return Object.create(null);
 }
 
-function physicalLayout(nodes, links, width, height) {
+function physicalLayout(nodes, links, width, height, pins) {
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const adjacency = new Map(nodes.map((node) => [node.id, new Set()]));
   for (const link of links) {
@@ -46,10 +51,10 @@ function physicalLayout(nodes, links, width, height) {
       }
     }
   }
-  return rowsFromLevels(nodes, levels, width, height, 5);
+  return rowsFromLevels(nodes, levels, width, height, 5, pins);
 }
 
-function logicalLayout(nodes, links, width, height) {
+function logicalLayout(nodes, links, width, height, pins) {
   const rank = new Map(nodes.map((node) => [node.id, logicalRank(node)]));
   const networkParent = new Map();
   for (const link of links) {
@@ -60,10 +65,10 @@ function logicalLayout(nodes, links, width, height) {
     if (rankDifference) return rankDifference;
     return String(networkParent.get(a.id) ?? a.label).localeCompare(String(networkParent.get(b.id) ?? b.label));
   });
-  return placeRanked(sorted, rank, width, height, 5);
+  return placeRanked(sorted, rank, width, height, 5, pins);
 }
 
-function servicesLayout(nodes, links, width, height) {
+function servicesLayout(nodes, links, width, height, pins) {
   const rank = new Map(nodes.map((node) => [node.id, node.role === "service" ? 2 : node.role === "vip" ? 1 : 0]));
   const parent = new Map();
   for (const link of links) {
@@ -75,15 +80,15 @@ function servicesLayout(nodes, links, width, height) {
     if (rankDifference) return rankDifference;
     return String(parent.get(a.id) ?? a.label).localeCompare(String(parent.get(b.id) ?? b.label));
   });
-  return placeRanked(sorted, rank, width, height, 5);
+  return placeRanked(sorted, rank, width, height, 5, pins);
 }
 
-function rowsFromLevels(nodes, levels, width, height, columns) {
+function rowsFromLevels(nodes, levels, width, height, columns, pins) {
   const ranked = [...nodes].sort((a, b) => (levels.get(a.id) ?? 0) - (levels.get(b.id) ?? 0) || a.label.localeCompare(b.label));
-  return placeRanked(ranked, levels, width, height, columns);
+  return placeRanked(ranked, levels, width, height, columns, pins);
 }
 
-function placeRanked(nodes, ranks, width, height, maxColumns) {
+function placeRanked(nodes, ranks, width, height, maxColumns, pins) {
   const groups = new Map();
   for (const node of nodes) {
     const rank = ranks.get(node.id) ?? 0;
@@ -94,14 +99,43 @@ function placeRanked(nodes, ranks, width, height, maxColumns) {
   let y = 42;
   const xGap = width + 32;
   const yGap = height + 48;
+  const pinned = [...pins.values()];
+  const isFree = (cell) => !pinned.some((pin) =>
+    Math.abs(pin.x - cell.x) < width + PIN_CLEARANCE && Math.abs(pin.y - cell.y) < height + PIN_CLEARANCE);
+  const rowStart = (columns) => Math.max(40, (Math.max(980, columns * xGap) - columns * xGap) / 2 + 16);
   for (const [, group] of [...groups.entries()].sort(([a], [b]) => a - b)) {
-    const columns = Math.min(maxColumns, Math.max(1, group.length));
-    const rowWidth = columns * xGap;
-    const startX = Math.max(40, (Math.max(980, rowWidth) - rowWidth) / 2 + 16);
-    group.forEach((node, index) => {
-      positions[node.id] = { x: startX + (index % columns) * xGap, y: y + Math.floor(index / columns) * yGap };
-    });
-    y += Math.max(1, Math.ceil(group.length / columns)) * yGap + 16;
+    // A short group is centered, so its only row has more cells on both sides, one less than a full row if they are not in line with it.
+    const columns = Math.min(maxColumns, group.length);
+    const shift = (rowStart(columns) - rowStart(maxColumns)) / xGap;
+    const cellsBefore = Math.floor(shift);
+    const startX = rowStart(columns) - cellsBefore * xGap;
+    const cellsPerRow = maxColumns + cellsBefore - Math.ceil(shift);
+    const cellAt = (index) => ({ x: startX + (index % cellsPerRow) * xGap, y: y + Math.floor(index / cellsPerRow) * yGap });
+    const displaced = [];
+    const freeCells = [];
+    let rows = 0;
+    const addRow = () => {
+      for (let index = rows * cellsPerRow; index < (rows + 1) * cellsPerRow; index += 1) {
+        const cell = cellAt(index);
+        const node = group[index - cellsBefore];
+        if (node && !pins.has(node.id)) {
+          if (isFree(cell)) positions[node.id] = cell;
+          else displaced.push({ node, cell });
+        } else if (isFree(cell)) freeCells.push(cell);
+      }
+      rows += 1;
+    };
+    while (rows * cellsPerRow < cellsBefore + group.length) addRow();
+    // A new row moves later groups, so add one only if the group has too few free cells.
+    while (freeCells.length < displaced.length) addRow();
+    // Only the cards under a pin move, each to the nearest free cell.
+    for (const { node, cell } of displaced) {
+      const distance = (other) => Math.hypot(other.x - cell.x, other.y - cell.y);
+      const nearest = freeCells.reduce((best, other) => (distance(other) < distance(best) ? other : best));
+      freeCells.splice(freeCells.indexOf(nearest), 1);
+      positions[node.id] = nearest;
+    }
+    y += rows * yGap + 16;
   }
   return positions;
 }
