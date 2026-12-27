@@ -512,6 +512,8 @@ test("[INV-04, EXT-06] records of an earlier scan with the same id do not hide w
   const different = [device("ap", 30, 20), device("ap", 40, 22)];
   assert.deepEqual([target(different), target(different.toReversed())], [[], []]);
   assert.deepEqual([target([...different, device("ap", 30, 20)]), target([...different, device("ap", null, 20)])], [[], []]);
+  // A record that fits both of them does not connect them.
+  assert.deepEqual(target([...different, { ...device("ap", null, 20), addresses: different.flatMap(({ addresses }) => addresses) }]), []);
   const once = snapshot("0", "deep", { devices: [device("switch", 10, 10), device("ap", 30, 20)] });
   assert.deepEqual(linkSummary([once, snapshot("1", "passive", { devices: different }), withUnresolved(snapshot("2", "passive", { devices: current }), [uplink("switch", "ap", { label: "x" })])]), []);
   // A link of the deep scan does not lead to another device that has the id now.

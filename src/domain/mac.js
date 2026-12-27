@@ -15,7 +15,7 @@ export function normalizeMac(value) {
 
 /** Returns whether the text is a MAC or EUI-64 address that means "unknown". */
 export function isUnknownMac(value) {
-  return UNKNOWN_ADDRESS.test(hexDigits(value.replace(/^0x/i, "")));
+  return UNKNOWN_ADDRESS.test(hexDigits(value.trim().replace(/^0x/i, "")));
 }
 
 /**
