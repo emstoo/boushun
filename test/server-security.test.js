@@ -37,6 +37,18 @@ test("[API-04, DB-09] malformed and oversized bodies are rejected without changi
   assert.equal(malformed.status, 400);
   assert.match((await malformed.json()).error, /valid JSON/);
 
+  for (const pathname of ["/api/scan", "/api/database/import/preview", "/api/database/import", "/api/schedules"]) {
+    for (const body of ["null", "5", "[]"]) {
+      const response = await fetch(`${baseUrl}${pathname}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+      });
+      assert.equal(response.status, 400, `${pathname} ${body}`);
+      assert.match((await response.json()).error, /JSON object/);
+    }
+  }
+
   const normalOversize = await fetch(`${baseUrl}/api/scan`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -163,6 +175,29 @@ test("[API-08, API-09, API-12] exports are non-cacheable, CSV-safe, and paths ca
   const traversal = await fetch(`${baseUrl}/%2e%2e%2fpackage.json`);
   assert.equal(traversal.status, 404);
   assert.doesNotMatch(await traversal.text(), /boushun-network-map/);
+});
+
+test("[API-03] malformed percent-encoding in a path is a client error", async (t) => {
+  const { baseUrl, store } = await startServer(t);
+  const before = await store.read();
+  const requests = [
+    ["GET", "/api/history/%"],
+    ["GET", "/api/mac-timelines/%"],
+    ["GET", "/api/scans/%"],
+    ["DELETE", "/api/scans/%"],
+    ["PATCH", "/api/schedules/%"],
+    ["DELETE", "/api/schedules/%"],
+    ["POST", "/api/schedules/%/run"],
+    ["PATCH", "/api/settings/interfaces/%"],
+    ["PATCH", "/api/devices/%/override"],
+    ["POST", "/api/devices/%/recommended-split"],
+  ];
+  for (const [method, pathname] of requests) {
+    const response = await fetch(`${baseUrl}${pathname}`, { method });
+    assert.equal(response.status, 400, `${method} ${pathname}`);
+    assert.match((await response.json()).error, /not valid/);
+  }
+  assert.deepEqual(await store.read(), before);
 });
 
 async function startServer(t, options = {}) {

@@ -4,7 +4,7 @@ Boushun (忘春) is a local-first, evidence-backed LAN inventory and topology ma
 
 Boushun keeps raw observations on the probe, distinguishes facts from inference, and lets an operator correct device identity without destroying collected data.
 
-## What v0.2.1 provides
+## What v0.2.3 provides
 
 - Local-first inventory composed from Linux, DHCP, Kubernetes, controller exports, multicast, SNMPv3, and OUI observations.
 - Bounded ICMP discovery plus independent TCP and UDP service discovery across every usable address in an explicitly allowed CIDR.

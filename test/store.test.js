@@ -335,3 +335,15 @@ test("[SCH-02, SCH-07, SCH-08] schedule and notification limits preserve dedupli
   assert.ok(marked.find((item) => item.id === selectedId).readAt);
   assert.equal(marked.find((item) => item.id !== selectedId).readAt, null);
 });
+
+test("[SCH-05] every terminal schedule status survives a reload", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "boushun-schedule-status-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const store = new JsonStore(directory);
+  await store.initialize();
+  const { schedule } = await store.saveServiceSchedule({ protocol: "tcp", cidr: "192.168.50.0/30", preset: "lan-common", intervalMinutes: 60 });
+  for (const lastStatus of ["completed", "failed", "cancelled", "skipped"]) {
+    await store.updateServiceScheduleRuntime(schedule.id, { lastStatus });
+    assert.equal((await store.read()).settings.serviceSchedules[0].lastStatus, lastStatus);
+  }
+});

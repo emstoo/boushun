@@ -1,6 +1,6 @@
 # Boushun Feature Reference
 
-Boushun 0.2.1 provides:
+Boushun 0.2.3 provides:
 
 - A v2 inventory with separate Device, Interface, IP assignment, VIP, Network, and Service entities.
 - A source-composed Current state: a later passive, TCP, or UDP run replaces only that source's observation instead of erasing other valid results; historical detail and comparison use the same as-of semantics.
@@ -11,7 +11,7 @@ Boushun 0.2.1 provides:
 - Deep discovery with mDNS, SSDP, and read-only SNMPv3 collection of system, IF-MIB, LLDP-MIB, and BRIDGE-MIB/FDB data.
 - Physical, Logical, and Services map views with confidence and layer filtering.
 - Evidence-only Physical links with a separate unplaced-device tray, and an external-path-first Services view with ClusterIP-only services collapsed.
-- View-specific automatic layouts and independently pinned positions for Physical, Logical, and Services views.
+- View-specific automatic layouts and independently pinned positions for Physical, Logical, and Services views; automatically placed cards keep clear of pinned ones.
 - Collector health, per-interface map/identity/scan controls, aggregated evidence, and arbitrary snapshot comparison.
 - Separate retrieval, source observation, and direct response times. Confirmation belongs to an address and method; rereading cached data does not renew it. Result views describe the last completed checks, not continuous online status.
 - Identity review for suspicious shared-MAC/many-address groupings, conflicted confidence, non-destructive naming suggestions, and an audited recommended split action.

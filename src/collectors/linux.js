@@ -4,7 +4,8 @@ import { readFile } from "node:fs/promises";
 import os from "node:os";
 import { assertSafeScanCIDR, hostAddresses, parseCIDR } from "../domain/ipv4.js";
 import { resolveInterfacePolicy } from "../domain/interface-policy.js";
-import { normalizeMac } from "../domain/mac.js";
+import { normalizeMac, normalizeMacInput } from "../domain/mac.js";
+import { leaseText } from "../domain/record-schema.js";
 import { runCommand } from "../lib/command.js";
 
 const DEFAULT_DHCP_LEASE_PATHS = [
@@ -350,8 +351,8 @@ export function parseLeaseDocument(text, source = "lease-file") {
       return records.map((item) => ({
         expiresAt: Number(item.expire ?? item.expiresAt) || null,
         mac: normalizeMac(item["hw-address"] ?? item.mac ?? item.hwAddress),
-        address: item["ip-address"] ?? item.address ?? item.ip,
-        hostname: item.hostname ?? null,
+        address: leaseText(item["ip-address"] ?? item.address ?? item.ip),
+        hostname: leaseText(item.hostname),
         source,
       })).filter((item) => item.address);
     } catch {
@@ -360,7 +361,8 @@ export function parseLeaseDocument(text, source = "lease-file") {
   }
   const dnsmasq = trimmed.split(/\r?\n/)
     .map((line) => line.trim().split(/\s+/))
-    .filter((fields) => fields.length >= 4 && normalizeMac(fields[1]))
+    // A lease with an address that means "unknown" still has a name.
+    .filter((fields) => fields.length >= 4 && (normalizeMac(fields[1]) ?? normalizeMacInput(fields[1])))
     .map(([expiresAt, mac, address, hostname]) => ({
       expiresAt: Number(expiresAt) || null,
       mac: normalizeMac(mac),
