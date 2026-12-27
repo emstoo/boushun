@@ -109,6 +109,31 @@ test("[TOP-17] a covered card moves sideways in its row if there is space, and l
   assert.deepEqual(positions.b, automatic.b);
 });
 
+test("[TOP-17] two cards under one pin move below it if only one of them has a free cell in the row", () => {
+  const hosts = Array.from({ length: 5 }, (_, index) => ({ id: `h${index}`, role: "host", label: `h${index}` }));
+  const automatic = computeTopologyLayout(hosts, [], "logical");
+  const positions = computeTopologyLayout(hosts, [], "logical", { "logical:h4": { x: automatic.h0.x + 124, y: automatic.h0.y } });
+  assert.deepEqual([positions.h0, positions.h1], [automatic.h0, automatic.h1].map(({ x, y }) => ({ x, y: y + 120 })));
+});
+
+test("[TOP-17] a centered card uses the free cell on its left before a farther one or a new row", () => {
+  const ranked = [{ id: "gateway", role: "gateway", label: "Gateway" }, ...["a", "b", "c"].map((id) => ({ id, role: "host", label: id }))];
+  const automatic = computeTopologyLayout(ranked, [], "logical");
+  const near = { x: automatic.gateway.x + 124, y: automatic.gateway.y };
+  const pins = { "logical:a": near };
+  for (const more of [{}, { "logical:b": { x: near.x + 372, y: near.y } }]) {
+    const positions = computeTopologyLayout(ranked, [], "logical", { ...pins, ...more });
+    assert.deepEqual(positions.gateway, { x: automatic.gateway.x - 248, y: automatic.gateway.y });
+    assert.deepEqual(positions.c, automatic.c);
+  }
+});
+
+test("[TOP-12] five cards stay in one row with a fractional card width", () => {
+  const hosts = Array.from({ length: 5 }, (_, index) => ({ id: `h${index}`, role: "host", label: `h${index}` }));
+  const positions = computeTopologyLayout(hosts, [], "logical", {}, { nodeWidth: 216.015 });
+  assert.deepEqual(new Set(Object.values(positions).map(({ y }) => y)), new Set([42]));
+});
+
 test("[TOP-17] a covered card moves below its row if the pins fill it, and later ranks move down", () => {
   const pinned = Array.from({ length: 6 }, (_, index) => ({ id: `pin-${index}`, role: "host", label: `Pin ${index}` }));
   const ranked = [{ id: "gateway", role: "gateway", label: "Gateway" }, ...pinned, { id: "host", role: "host", label: "Zebra" }];
@@ -126,6 +151,9 @@ test("[TOP-17] automatic cards leave a small space around a pinned card", () => 
   const place = (gap) => computeTopologyLayout(pair, [], "logical", { "logical:a": { x: b.x - CARD.width - gap, y: b.y } }).b;
   assert.deepEqual(place(8), b);
   assert.notDeepEqual(place(7), b);
+  const placeBelow = (gap) => computeTopologyLayout(pair, [], "logical", { "logical:a": { x: b.x, y: b.y + CARD.height + gap } }).b;
+  assert.deepEqual(placeBelow(8), b);
+  assert.notDeepEqual(placeBelow(7), b);
 });
 
 test("[TOP-12] cards without pins are placed in centered rows of at most five", () => {

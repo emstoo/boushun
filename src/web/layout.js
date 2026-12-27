@@ -105,9 +105,11 @@ function placeRanked(nodes, ranks, width, height, maxColumns, pins) {
   const rowStart = (columns) => Math.max(40, (Math.max(980, columns * xGap) - columns * xGap) / 2 + 16);
   const rowEnd = rowStart(maxColumns) + maxColumns * xGap;
   for (const [, group] of [...groups.entries()].sort(([a], [b]) => a - b)) {
-    const startX = rowStart(Math.min(maxColumns, group.length));
-    // A short group is centered, so its row has more cells on the right.
-    const cellsPerRow = Math.floor((rowEnd - startX) / xGap);
+    // A short group is centered, so its only row has more cells on both sides.
+    const columns = Math.min(maxColumns, group.length);
+    const cellsBefore = Math.floor((rowStart(columns) - rowStart(maxColumns)) / xGap);
+    const startX = rowStart(columns) - cellsBefore * xGap;
+    const cellsPerRow = Math.max(cellsBefore + columns, Math.floor((rowEnd - startX) / xGap));
     const cellAt = (index) => ({ x: startX + (index % cellsPerRow) * xGap, y: y + Math.floor(index / cellsPerRow) * yGap });
     const displaced = [];
     const freeCells = [];
@@ -115,7 +117,7 @@ function placeRanked(nodes, ranks, width, height, maxColumns, pins) {
     const addRow = () => {
       for (let index = rows * cellsPerRow; index < (rows + 1) * cellsPerRow; index += 1) {
         const cell = cellAt(index);
-        const node = group[index];
+        const node = group[index - cellsBefore];
         if (node && !pins.has(node.id)) {
           if (isFree(cell)) positions[node.id] = cell;
           else displaced.push({ node, cell });
@@ -123,10 +125,11 @@ function placeRanked(nodes, ranks, width, height, maxColumns, pins) {
       }
       rows += 1;
     };
-    while (rows * cellsPerRow < group.length) addRow();
-    // Only the cards under a pin move, each to the nearest free cell. A new row is the last resort, because it moves later groups.
+    while (rows * cellsPerRow < cellsBefore + group.length) addRow();
+    // A new row moves later groups, so add one only if the group has too few free cells.
+    while (freeCells.length < displaced.length) addRow();
+    // Only the cards under a pin move, each to the nearest free cell.
     for (const { node, cell } of displaced) {
-      while (!freeCells.length) addRow();
       const distance = (other) => Math.hypot(other.x - cell.x, other.y - cell.y);
       const nearest = freeCells.reduce((best, other) => (distance(other) < distance(best) ? other : best));
       freeCells.splice(freeCells.indexOf(nearest), 1);

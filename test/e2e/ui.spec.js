@@ -220,9 +220,11 @@ test("[UI-10, TOP-13] a refresh during a drag keeps the drop position, and a cli
     window.dispatchEvent(new PointerEvent(name, { bubbles: true, button: 0, clientX, clientY })), [type, x, y]);
   const layout = async () => (await (await page.request.get(`${demo.baseURL}/api/state`)).json()).layout;
   const refresh = async () => {
-    const loaded = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/state");
-    await page.evaluate(() => document.querySelector("#passive-scan").click());
-    await loaded;
+    await expect(page.locator("#passive-scan")).toBeEnabled();
+    // The refresh draws a new graph, so the marked one disappears when the new state is applied.
+    await page.locator(".graph-camera").evaluate((element) => element.setAttribute("data-outdated", ""));
+    await page.locator("#passive-scan").evaluate((element) => element.click());
+    await expect(page.locator(".graph-camera[data-outdated]")).toHaveCount(0);
     await expect(page.locator("#loading-overlay")).toBeHidden();
   };
   const before = await node.getAttribute("transform");
@@ -254,9 +256,33 @@ test("[UI-10, TOP-13] a refresh during a drag keeps the drop position, and a cli
   await expect(node).toHaveAttribute("transform", dragged);
   await send("pointerup", box.x + 60, box.y + 160);
   await expect(node).toHaveAttribute("transform", dragged);
-  await expect.poll(async () => Object.keys(await layout())).toEqual(["logical:device:nas"]);
+  const [x, y] = dragged.match(/\d+/g).map(Number);
+  await expect.poll(layout).toEqual({ "logical:device:nas": { x, y } });
   await page.getByRole("button", { name: "Reset layout" }).click();
   await expect.poll(layout).toEqual({});
+
+  // A second finger on another card ends the drag of the first one, but does not discard it.
+  await node.dispatchEvent("pointerdown", { button: 0, clientX: box.x + 20, clientY: box.y + 20 });
+  await send("pointermove", box.x + 60, box.y + 160);
+  await page.locator(".graph-node.role-scanner").dispatchEvent("pointerdown", { button: 0, clientX: 5, clientY: 5 });
+  await send("pointerup", box.x + 60, box.y + 160);
+  await expect.poll(layout).toEqual({ "logical:device:nas": { x, y } });
+  await page.getByRole("button", { name: "Reset layout" }).click();
+  await expect.poll(layout).toEqual({});
+
+  for (const interrupt of [
+    () => send("pointercancel", box.x + 60, box.y + 160),
+    () => page.locator("#reset-layout").evaluate((element) => element.click()),
+  ]) {
+    await node.dispatchEvent("pointerdown", { button: 0, clientX: box.x + 20, clientY: box.y + 20 });
+    await send("pointermove", box.x + 60, box.y + 160);
+    await expect(node).toHaveAttribute("transform", dragged);
+    await interrupt();
+    await expect(node).toHaveAttribute("transform", before);
+    await send("pointerup", box.x + 60, box.y + 160);
+    await expect(node).toHaveAttribute("transform", before);
+    expect(await layout()).toEqual({});
+  }
 
   await page.locator("#map-view").selectOption("physical");
   const physical = await node.getAttribute("transform");

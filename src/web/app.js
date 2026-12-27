@@ -388,14 +388,16 @@ function edgePath(source, target) {
 function startDrag(event, id, positions) {
   if (event.button !== 0) return;
   event.stopPropagation();
+  // A second finger must not replace the card that is being dragged.
+  if (state.drag) return;
   const point = worldGraphPoint(event);
   state.drag = {
     id,
     positions,
     offsetX: point.x - positions[id].x,
     offsetY: point.y - positions[id].y,
-    startX: point.x,
-    startY: point.y,
+    startX: event.clientX,
+    startY: event.clientY,
     moved: false,
   };
   window.addEventListener("pointermove", dragMove);
@@ -405,10 +407,10 @@ function startDrag(event, id, positions) {
 
 function dragMove(event) {
   if (!state.drag) return;
-  const point = worldGraphPoint(event);
-  // A click with a slightly moving pointer must not pin the card.
-  if (!state.drag.moved && Math.hypot(point.x - state.drag.startX, point.y - state.drag.startY) <= 3) return;
+  // A click with a slightly moving pointer must not pin the card. A refresh can change the graph coordinates, so compare the position on the screen.
+  if (!state.drag.moved && Math.hypot(event.clientX - state.drag.startX, event.clientY - state.drag.startY) <= 3) return;
   state.drag.moved = true;
+  const point = worldGraphPoint(event);
   state.drag.positions[state.drag.id] = {
     x: Math.max(5, Math.round(point.x - state.drag.offsetX)),
     y: Math.max(5, Math.round(point.y - state.drag.offsetY)),
