@@ -30,6 +30,12 @@ test("[DB-08] damaged records are rejected with their location and without chang
     "discovery.mdns[0].evidenceIds": { discovery: { mdns: [{ responderAddress: "192.168.50.9", evidenceIds: 5 }] } },
     "kubernetes.services[0].addresses": { kubernetes: { services: [{ name: "web", namespace: "default", addresses: 5 }] } },
     "interfaces[0].mac": { interfaces: [{ ...valid.interfaces[0], mac: "\ud800" }] },
+    "unresolvedLinks[0]": { unresolvedLinks: [null] },
+    "exportedIds[0].file": { exportedIds: [{ file: 7, ids: [] }] },
+    "exportedIds[0].ids": { exportedIds: [{ file: "/exports/a.json", ids: {} }] },
+    "exportedIds[0].ids[0].id": { exportedIds: [{ file: "/exports/a.json", ids: [{ id: null }] }] },
+    "exportedIds[0].ids[0].deviceId": { exportedIds: [{ file: "/exports/a.json", ids: [{ id: "1", deviceId: 7 }] }] },
+    "unresolvedLinks[0].source": { unresolvedLinks: [{ ...valid.explicitLinks[0], source: { toString: null } }] },
     "explicitLinks[0].addresses": { explicitLinks: [{ ...valid.explicitLinks[0], addresses: 5 }] },
     "tcpServices.endpoints[0].latencyMs": { tcpServices: { ...valid.tcpServices, endpoints: [{ ...valid.tcpServices.endpoints[0], latencyMs: { toString: null } }] } },
   };
@@ -137,6 +143,7 @@ test("[DB-06, EXT-06] numeric controller names and ids stay importable and are s
   const snapshot = {
     ...base,
     devices: [...base.devices, { id: 7, name: 123, interface: 3, mac: "02:00:00:00:00:77", addresses: ["192.168.50.77"], evidenceIds: [9] }],
+    unresolvedLinks: [{ id: 5, source: 7, target: 8 }],
     explicitLinks: [{ id: 4, source: 7, target: "device:self", layer: 2, relation: "controller-uplink", confidence: "strong", evidenceIds: [9] }],
     scan: { ...base.scan, probes: [{ address: "192.168.50.77", result: "response", observedAt: base.observedAt }] },
     controller: { services: [{ id: 12, name: 53, namespace: 10, kind: 1, addresses: ["192.168.50.77"], ports: [{ protocol: "TCP", port: "80", nodePort: "30080" }] }] },
@@ -150,6 +157,7 @@ test("[DB-06, EXT-06] numeric controller names and ids stay importable and are s
   const { id, name, interface: networkInterface, evidenceIds } = stored.devices.at(-1);
   assert.deepEqual({ id, name, networkInterface, evidenceIds }, { id: "7", name: "123", networkInterface: "3", evidenceIds: ["9"] });
   assert.equal(stored.explicitLinks[0].source, "7");
+  assert.deepEqual(stored.unresolvedLinks, [{ id: "5", source: "7", target: "8" }]);
   const state = await (await fetch(`${baseUrl}/api/state`)).json();
   assert.ok(state.topologies.physical.nodes.some((node) => node.id === "7" && node.label === "123"));
   assert.ok(state.inventory.services.some((service) => service.id === "12" && service.name === "53"));

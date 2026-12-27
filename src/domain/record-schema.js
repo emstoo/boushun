@@ -71,6 +71,7 @@ const deviceFields = {
   name: string,
   addresses: list(identifier),
   mac: identifier,
+  eui64: identifier,
   interface: identifier,
   state: text,
   role: text,
@@ -195,6 +196,8 @@ const snapshot = record({}, {
   scanCandidates: list(string),
   evidence: list(evidence),
   explicitLinks: list(record({ source: identifier, target: identifier }, linkFields)),
+  unresolvedLinks: list(record({ source: identifier, target: identifier }, { ...linkFields, unresolvedEnds: list(string) })),
+  exportedIds: list(record({ file: string, ids: list(record({ id: identifier }, { deviceId: identifier })) })),
   sources: list(record({ id: string }, { status: text, label: text, message: text, recordCount: number, observedAt: date })),
   warnings: list(text),
   discovery: record({}, { dhcp: list(announcement), mdns: list(announcement), ssdp: list(announcement) }),
@@ -269,6 +272,7 @@ export function withCurrentTypes(snapshot) {
   const result = { ...snapshot };
   convertList(result, "devices", (item) => recordWithCurrentTypes("devices", item));
   convertList(result, "explicitLinks", (item) => recordWithCurrentTypes("links", item));
+  convertList(result, "unresolvedLinks", (item) => recordWithCurrentTypes("links", item));
   if (isRecord(snapshot.controller)) {
     result.controller = { ...snapshot.controller };
     convertList(result.controller, "services", (item) => withUsablePorts(recordWithCurrentTypes("services", item)));

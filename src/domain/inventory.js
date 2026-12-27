@@ -1,3 +1,4 @@
+import { unusedDeviceId } from "./device-match.js";
 import { containsIPv4 } from "./ipv4.js";
 import { orderedIdentityOperations } from "./identity-operations.js";
 import { resolveInterfacePolicy } from "./interface-policy.js";
@@ -26,10 +27,13 @@ export function buildInventory(snapshot, overrides = EMPTY_OVERRIDES, settings =
     evidenceIds: [...(device.evidenceIds ?? [])],
   }));
   const knownAddresses = new Set(rawDevices.flatMap((item) => item.addresses ?? []));
+  const usedIds = new Set(rawDevices.map((item) => item.id));
   for (const response of currentResponses(observationChecks(snapshot))) {
     if (knownAddresses.has(response.address)) continue;
     knownAddresses.add(response.address);
-    rawDevices.push({ id: `device:ip:${response.address}`, addresses: [response.address], source: response.method,
+    // An exported device can have the id of an address that it does not have any more.
+    const id = `device:ip:${response.address}`;
+    rawDevices.push({ id: usedIds.has(id) ? unusedDeviceId({ addresses: [response.address] }, rawDevices) : id, addresses: [response.address], source: response.method,
       evidenceIds: response.evidenceIds, identityConfidence: "inferred" });
   }
   for (const node of snapshot.kubernetes?.nodes ?? []) {
@@ -160,7 +164,8 @@ export function buildInventory(snapshot, overrides = EMPTY_OVERRIDES, settings =
   applyUdpServices(snapshot.udpServices, { devices, interfaces, assignments, services });
   applyExternalServices(snapshot.controller?.services, { assignments, services });
   applyDiscovery(snapshot.discovery, { devices, assignments });
-  applyIdentityOperations(overrides, { devices, interfaces, assignments });
+  const links = new Map((snapshot.explicitLinks ?? []).map((link) => [link.id, { ...link }]));
+  applyIdentityOperations(overrides, { devices, interfaces, assignments, links });
   applyDeviceOverrides(overrides.devices, devices);
   annotateDeviceIdentities(snapshot, { devices, interfaces, assignments });
   annotateObservations(snapshot, { devices, assignments, services });
@@ -176,7 +181,7 @@ export function buildInventory(snapshot, overrides = EMPTY_OVERRIDES, settings =
     ipAssignments: [...assignments.values()],
     services: [...services.values()],
     networks: [...networks.values()],
-    links: uniqueLinks(snapshot.explicitLinks ?? []),
+    links: [...links.values()].filter((link) => devices.has(link.source) && devices.has(link.target)),
   };
 }
 
@@ -467,11 +472,12 @@ function applyDeviceOverrides(rawOverrides, devices) {
   }
 }
 
-function applyMerges(merges, { devices, interfaces, assignments }) {
+function applyMerges(merges, { devices, interfaces, assignments, links }) {
   for (const merge of Array.isArray(merges) ? merges : []) {
     const sourceIds = unique(merge?.sourceIds ?? []).filter((id) => devices.has(id));
     if (!sourceIds.length) continue;
     const targetId = merge.targetId || sourceIds[0];
+    if (devices.has(targetId) && !sourceIds.includes(targetId)) sourceIds.unshift(targetId);
     const members = sourceIds.map((id) => devices.get(id));
     const target = devices.get(targetId) ?? { ...members[0], id: targetId };
     target.name = merge.name || members.find((item) => item.name)?.name || null;
@@ -486,6 +492,12 @@ function applyMerges(merges, { devices, interfaces, assignments }) {
     for (const item of assignments.values()) {
       if (sourceIds.includes(item.deviceId)) item.deviceId = targetId;
       item.advertisedByDeviceIds = (item.advertisedByDeviceIds ?? []).map((id) => sourceIds.includes(id) ? targetId : id);
+    }
+    for (const link of links.values()) {
+      const inside = [link.source, link.target].every((id) => id === targetId || sourceIds.includes(id));
+      if (inside) links.delete(link.id);
+      if (sourceIds.includes(link.source)) link.source = targetId;
+      if (sourceIds.includes(link.target)) link.target = targetId;
     }
   }
 }
@@ -560,10 +572,6 @@ function safeId(value) {
 
 function unique(values) {
   return [...new Set(values)];
-}
-
-function uniqueLinks(links) {
-  return [...new Map(links.map((link) => [link.id, link])).values()];
 }
 
 function policyFields(policy) {

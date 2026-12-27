@@ -89,6 +89,28 @@ test("[NET-05, API-03, SCH-01] unset and blank environment allowlists reject ser
   }
 });
 
+test("[EXT-07] every kind of scan gets the controller exports of the stored snapshots", async (t) => {
+  const evidence = { id: "evidence:export", type: "controller-export", source: "/exports/a.json", raw: {} };
+  const scans = new ScanManager();
+  const received = [];
+  const { server } = await createBoushunServer({
+    host: "127.0.0.1", port: 0, startScheduler: false, scanManager: scans,
+    allowedCIDRs: ["192.168.50.0/24"],
+    store: { async initialize() {}, async read() { return { settings: {}, snapshots: [{ ...collectDemo(), evidence: [evidence], devices: [{ id: "x", addresses: [] }], exportedIds: [{ file: evidence.source, ids: [{ id: "x", deviceId: "x" }, { id: "y" }] }] }] }; } },
+    collector: async ({ previousExports, earlierIds }) => { received.push([[...previousExports], [...earlierIds]]); throw new Error("stop"); },
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); });
+  for (const [route, body] of [["scan", { profile: "passive" }], ["tcp-service-scan", { cidr: "192.168.50.1/32" }], ["udp-service-scan", { cidr: "192.168.50.1/32" }]]) {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/${route}`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    assert.equal(response.status, 202);
+    await scans.wait((await response.json()).job.id);
+  }
+  assert.deepEqual(received, Array(3).fill([[["/exports/a.json", evidence]], [["/exports/a.json", new Map([["x", { device: { id: "x", addresses: [] }, files: new Set(["/exports/a.json"]), isShared: false }]])]]]));
+});
+
 test("[API-11, EXT-10] malformed SNMP configuration never reaches public job errors", async (t) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "boushun-snmp-boundary-"));
   const configPath = path.join(directory, "targets.json");

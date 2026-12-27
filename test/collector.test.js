@@ -55,6 +55,9 @@ test("[COL-04, COL-05] iproute2 fixtures are normalized", () => {
 
 test("[COL-06] dnsmasq, ISC and Kea lease formats are normalized", () => {
   assert.equal(parseLeaseDocument("123 aa:bb:cc:dd:ee:ff 192.168.1.2 phone *")[0].hostname, "phone");
+  assert.equal(parseLeaseDocument("123 aabb.ccdd.eeff 192.168.1.2 phone *")[0].mac, "aa:bb:cc:dd:ee:ff");
+  const [unknownMac] = parseLeaseDocument("123 00:00:00:00:00:00 192.168.1.2 phone *");
+  assert.deepEqual([unknownMac.mac, unknownMac.address, unknownMac.hostname], [null, "192.168.1.2", "phone"]);
   assert.equal(parseLeaseDocument('lease 192.168.1.3 { hardware ethernet aa:bb:cc:dd:ee:01; client-hostname "tablet"; }')[0].hostname, "tablet");
   assert.equal(parseLeaseDocument('[{"ip-address":"192.168.1.4","hw-address":"aa:bb:cc:dd:ee:02","hostname":"tv"}]')[0].address, "192.168.1.4");
   const [numeric, unusable] = parseLeaseDocument('[{"address":"192.168.1.5","hostname":123},{"address":"192.168.1.6","hostname":{}},{"address":{}}]');

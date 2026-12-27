@@ -6,6 +6,7 @@ import { collectDemo } from "./collectors/demo.js";
 import { collectNetwork } from "./collectors/network.js";
 import { collectTcpServices, resolveTcpServicePorts, tcpServicePresets } from "./collectors/tcp-services.js";
 import { collectUdpServices, resolveUdpServicePorts, udpServicePresets } from "./collectors/udp-services.js";
+import { earlierIds, lastExports } from "./domain/controller-exports.js";
 import { composeCurrentSnapshot } from "./domain/current-state.js";
 import { withInventory } from "./domain/inventory.js";
 import { latestTime } from "./domain/observation.js";
@@ -87,7 +88,7 @@ export async function createBoushunServer(options = {}) {
       trigger: metadata.trigger ?? "manual",
       scheduleId: metadata.scheduleId ?? null,
     }, async ({ signal, onProgress }) => {
-      const snapshot = await collector({ profile: "passive", signal, onProgress, settings: scanState.settings });
+      const snapshot = await collector({ profile: "passive", signal, onProgress, settings: scanState.settings, previousExports: lastExports(scanState.snapshots), earlierIds: earlierIds(scanState.snapshots) });
       const result = await serviceCollector({
         cidr,
         ports,
@@ -277,7 +278,7 @@ export async function createBoushunServer(options = {}) {
           const scanState = await store.read();
           assertGeneration(generation);
           const job = scans.start({ profile, cidr: body.cidr || null }, async ({ signal, onProgress }) => {
-            const snapshot = await collector({ profile, cidr: body.cidr || undefined, signal, onProgress, settings: scanState.settings });
+            const snapshot = await collector({ profile, cidr: body.cidr || undefined, signal, onProgress, settings: scanState.settings, previousExports: lastExports(scanState.snapshots), earlierIds: earlierIds(scanState.snapshots) });
             if (!signal.aborted) {
               assertGeneration(generation);
               await store.saveSnapshot(snapshot);

@@ -4,6 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { collectControllerSnapshots } from "../src/collectors/controller.js";
+import { lastExports, withLinkIds } from "../src/domain/controller-exports.js";
 
 test("[EXT-06, EXT-08, API-11] controller exports retain schema fields without exposing out-of-schema markers", async (t) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "boushun-controller-"));
@@ -30,6 +31,17 @@ test("[EXT-06, EXT-08, API-11] controller exports retain schema fields without e
   assert.equal(result.services[0].ports[0].port, 443);
   assert.equal(result.evidence[0].raw.devices[0].vendorCredential, undefined);
   assert.doesNotMatch(JSON.stringify(result), new RegExp(marker));
+});
+
+test("[EXT-06] a missing, invalid, or future time of a controller export is unknown", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "boushun-controller-time-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const exportPath = path.join(directory, "controller.json");
+  for (const [observedAt, expected] of [[undefined, null], ["yesterday", null], ["2026-08-31T00:00:01.000Z", null], ["2026-08-30T00:00:00Z", "2026-08-30T00:00:00.000Z"]]) {
+    await writeFile(exportPath, JSON.stringify({ observedAt }));
+    const { evidence } = await collectControllerSnapshots([exportPath], "2026-08-31T00:00:00.000Z");
+    assert.equal(evidence[0].sourceObservedAt, expected);
+  }
 });
 
 test("[EXT-07] malformed controller fields do not discard valid fields or other files", async (t) => {
@@ -99,4 +111,119 @@ test("[EXT-06, EXT-07] a controller value of false is not a name, and one unusab
   // Only values that cannot be used cause a warning, not values that mean "unknown".
   assert.deepEqual(result.warnings, ["devices addresses", "services clusterAddresses"]
     .map((field) => `Controller export ${exportPath}: ignored invalid ${field} values`));
+});
+
+test("[EXT-07, EXT-08] a syntax error in a controller export never puts file content into the warning", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "boushun-controller-syntax-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const marker = "TEST_SECRET_MARKER";
+  const exportPath = path.join(directory, "syntax.json");
+  const missingPath = path.join(directory, "missing.json");
+  for (const text of [marker, `{"token":"${marker}"`, `{"token":"a" ${marker}}`, `{"token":${marker}}`]) {
+    await writeFile(exportPath, text);
+    const result = await collectControllerSnapshots([exportPath, missingPath], "2026-08-31T00:00:00.000Z");
+    assert.deepEqual(result.warnings, [
+      `Controller export ${exportPath}: the file is not valid JSON`,
+      `Controller export ${missingPath}: ENOENT`,
+    ]);
+  }
+});
+
+test("[EXT-06] controller links without an id keep the same id when the export is regenerated", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "boushun-controller-link-ids-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const exportPath = path.join(directory, "links.json");
+  const link = { source: "device:switch-1", target: "device:ap-1", layer: "l2", relation: "controller-uplink" };
+  const collect = async (observedAt, links) => {
+    await writeFile(exportPath, JSON.stringify({ observedAt, devices: [{ id: "device:ap-1", name: observedAt }], links }));
+    return (await collectControllerSnapshots([exportPath], "2026-08-31T00:00:00.000Z")).links.map((item) => item.id);
+  };
+
+  const first = await collect("2026-08-30T00:00:00.000Z", [
+    { ...link, label: "port 8" }, { ...link, label: "port 9" }, { ...link, target: "device:ap-2" }, { ...link, id: "link:named" },
+    { ...link, layer: "l3" }, { ...link, relation: "wireless" },
+  ]);
+  assert.equal(new Set(first).size, 6);
+  assert.equal(first[3], "link:named");
+  const second = await collect("2026-08-30T01:00:00.000Z", [
+    { ...link, relation: "wireless" }, { ...link, layer: "l3" }, { ...link, target: "device:ap-2" }, { ...link, label: "port 8, 1 Gbps", confidence: "strong" }, { ...link, label: "port 9" },
+  ]);
+  assert.deepEqual(second, [first[5], first[4], first[2], first[0], first[1]]);
+  // Two controllers can use the same ids for different devices.
+  const otherPath = path.join(directory, "other.json");
+  await writeFile(otherPath, JSON.stringify({ links: [link] }));
+  const both = await collectControllerSnapshots([exportPath, otherPath], "2026-08-31T00:00:00.000Z");
+  assert.equal(new Set(both.links.map((item) => item.id)).size, both.links.length);
+});
+
+test("[EXT-06] a generated link id is not the one that another link of the export has", () => {
+  const [{ id }] = withLinkIds([{ source: "a", target: "b" }], "/exports/a.json");
+  const links = [{ source: "a", target: "b" }, { id, source: "c", target: "d" }, { source: "a", target: "b" }];
+  const ids = withLinkIds(links, "/exports/a.json").map((link) => link.id);
+  assert.equal(ids[1], id);
+  assert.equal(new Set(ids).size, 3);
+});
+
+test("[EXT-06, EXT-07] a controller export that cannot be read keeps the content of its last successful read", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "boushun-controller-previous-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const exportPath = path.join(directory, "export.json");
+  const otherPath = path.join(directory, "other.json");
+  const write = (file, name) => writeFile(file, JSON.stringify({ devices: [{ id: 7, name }], links: [{ source: 7, target: "b" }], services: [{ id: "s", name }] }));
+  const scans = [];
+  const collect = async (minute) => {
+    const result = await collectControllerSnapshots([exportPath, otherPath], `2026-08-31T00:0${minute}:00.000Z`, lastExports(scans));
+    scans.push({ evidence: result.evidence });
+    return result;
+  };
+
+  await write(exportPath, "first");
+  await write(otherPath, "other");
+  await collect(1);
+  await write(exportPath, "second");
+  const read = await collect(2);
+  await writeFile(exportPath, "{");
+  // Two failed reads in a row keep the content and the time of the read that succeeded.
+  await collect(3);
+  const failed = await collect(4);
+  assert.deepEqual(failed.devices.map((device) => device.name), ["second", "other"]);
+  for (const key of ["devices", "links", "services"]) assert.deepEqual(failed[key], read[key]);
+  assert.deepEqual(failed.evidence.map((record) => record.retrievedAt), ["2026-08-31T00:02:00.000Z", "2026-08-31T00:04:00.000Z"]);
+  assert.deepEqual(failed.warnings, [`Controller export ${exportPath}: the file is not valid JSON; the content of the last successful read is used`]);
+  await write(exportPath, "third");
+  assert.deepEqual((await collect(5)).devices.map((device) => device.name), ["third", "other"]);
+
+  // A file without a JSON object is not an empty export.
+  for (const text of ["[]", "null", "5", '"text"']) {
+    await writeFile(exportPath, text);
+    const result = await collect(6);
+    assert.deepEqual(result.devices.map((device) => device.name), ["third", "other"]);
+    assert.deepEqual(result.warnings, [`Controller export ${exportPath}: the file does not contain a JSON object; the content of the last successful read is used`]);
+  }
+
+  // The evidence of an imported database can contain anything.
+  assert.equal(lastExports([{ evidence: [{ type: "controller-export", source: exportPath, raw: {} }] }]).size, 0);
+  await writeFile(exportPath, "{");
+  const damaged = { devices: 5, links: [null, { source: { toString: null } }] };
+  const ignored = ["devices must be an array", "ignored an invalid links record", "ignored invalid links source values"];
+  for (const [raw, warnings] of [[undefined, []], [null, []], ["text", []], [damaged, ignored]]) {
+    const previous = new Map([[exportPath, { id: "evidence:x", type: "controller-export", source: exportPath, raw }]]);
+    const result = await collectControllerSnapshots([exportPath], "2026-08-31T00:00:00.000Z", previous);
+    assert.deepEqual(result.devices, []);
+    assert.deepEqual(result.warnings.slice(1), warnings.map((text) => `Controller export ${exportPath}: ${text}`));
+  }
+});
+
+test("[EXT-07] repeated ids in one controller export cause a warning", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "boushun-controller-repeated-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const exportPath = path.join(directory, "export.json");
+  await writeFile(exportPath, JSON.stringify({ devices: [{ id: 7 }, { id: "7" }, {}, {}], links: [{ source: "7", target: "b" }, { source: "7", target: "b" }] }));
+  const result = await collectControllerSnapshots([exportPath], "2026-08-31T00:00:00.000Z");
+  const sameId = `Controller export ${exportPath}: some devices have the same id`;
+  assert.deepEqual(result.warnings, [sameId]);
+  // The content is still used if the next read fails, and so is the warning.
+  await writeFile(exportPath, "{");
+  const failed = await collectControllerSnapshots([exportPath], "2026-08-30T00:02:00.000Z", lastExports([{ evidence: result.evidence }]));
+  assert.deepEqual(failed.warnings, [`Controller export ${exportPath}: the file is not valid JSON; the content of the last successful read is used`, sameId]);
 });
