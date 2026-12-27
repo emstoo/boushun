@@ -487,9 +487,10 @@ function saveLayout(change) {
   updatePositions();
   const save = state.layoutSaves.then(async () => {
     try {
-      await runtime.saveLayout(change(state.savedPositions), databaseGeneration);
+      const positions = change(state.savedPositions);
+      await runtime.saveLayout(positions, databaseGeneration);
       // The page can have loaded another database in the meantime.
-      if (state.payload.databaseGeneration === databaseGeneration) state.savedPositions = change(state.savedPositions);
+      if (state.payload.databaseGeneration === databaseGeneration) state.savedPositions = positions;
     } finally {
       state.layoutChanges.shift();
       const shown = JSON.stringify(state.positions);
