@@ -26,7 +26,11 @@ test("[API-06] security headers cover API, static, not-found, and error response
 });
 
 test("[API-03, API-04] values of the wrong type and invalid URLs are client errors", async (t) => {
-  const { baseUrl, server, store } = await startServer(t);
+  const noScan = async () => { throw new Error("A scan started"); };
+  // Without an allowed range, the server rejects the requests before it reads the ports and the interval.
+  const { baseUrl, server, store } = await startServer(t, {
+    allowedCIDRs: ["192.168.50.0/24"], tcpServiceCollector: noScan, udpServiceCollector: noScan,
+  });
   const schedule = { protocol: "tcp", cidr: "192.168.50.0/24", preset: "lan-common", customPorts: "", intervalMinutes: 60 };
   const { schedule: { id } } = await store.saveServiceSchedule(schedule);
   const before = await store.read();
@@ -34,25 +38,25 @@ test("[API-03, API-04] values of the wrong type and invalid URLs are client erro
   const unprintable = { toString: null };
   const split = { sourceId: "device:nas", targetId: "device:other" };
   const requests = [
-    ["POST", "/api/tcp-service-scan", { ...schedule, customPorts: unprintable }],
-    ["POST", "/api/udp-service-scan", { ...schedule, preset: "safe-common", customPorts: [unprintable] }],
-    ["POST", "/api/schedules", { ...schedule, customPorts: unprintable }],
-    ["POST", "/api/schedules", { ...schedule, intervalMinutes: unprintable }],
-    ["PATCH", `/api/schedules/${encodeURIComponent(id)}`, { intervalMinutes: unprintable }],
+    ["POST", "/api/tcp-service-scan", { ...schedule, customPorts: unprintable }, /TCP ports must be text/],
+    ["POST", "/api/udp-service-scan", { ...schedule, preset: "safe-common", customPorts: [unprintable] }, /UDP ports must be text/],
+    ["POST", "/api/schedules", { ...schedule, customPorts: unprintable }, /TCP ports must be text/],
+    ["POST", "/api/schedules", { ...schedule, intervalMinutes: unprintable }, /interval must be between/],
+    ["PATCH", `/api/schedules/${encodeURIComponent(id)}`, { intervalMinutes: unprintable }, /interval must be between/],
     ...[5, "device:nas", {}, unprintable].flatMap((value) => [
-      ["POST", "/api/overrides/merge", { sourceIds: value }],
-      ["POST", "/api/overrides/split", { ...split, addresses: value }],
+      ["POST", "/api/overrides/merge", { sourceIds: value }, /merge requires/],
+      ["POST", "/api/overrides/split", { ...split, addresses: value }, /split requires/],
     ]),
-    ["POST", "/api/database/import/preview", { version: 2, snapshots: [], unknown: "NESTED" }],
-    ["POST", "/api/database/import", { confirmation: "IMPORT", database: { version: 2, snapshots: [], unknown: "NESTED" } }],
+    ["POST", "/api/database/import/preview", { version: 2, snapshots: [], unknown: "NESTED" }, /nested more than 200/],
+    ["POST", "/api/database/import", { confirmation: "IMPORT", database: { version: 2, snapshots: [], unknown: "NESTED" } }, /nested more than 200/],
   ];
-  for (const [method, pathname, body] of requests) {
+  for (const [method, pathname, body, expected] of requests) {
     // JSON.stringify() cannot write such deep nesting either.
     const text = JSON.stringify(body).replace('"NESTED"', "[".repeat(5_000) + "]".repeat(5_000));
     const response = await fetch(`${baseUrl}${pathname}`, { method, headers: { "content-type": "application/json" }, body: text });
     const { error } = await response.json();
     assert.equal(response.status, 400, `${method} ${pathname} ${text.slice(0, 120)}: ${error}`);
-    assert.doesNotMatch(error, /is not a function|primitive value|call stack/);
+    assert.match(error, expected, `${method} ${pathname}`);
   }
   for (const target of ["//", "http://["]) {
     const status = await new Promise((resolve, reject) => {
@@ -264,8 +268,9 @@ async function startServer(t, options = {}) {
     port: 0,
     dataDirectory: directory,
     startScheduler: false,
-    collector: options.collector ?? (async () => collectDemo()),
+    collector: async () => collectDemo(),
     demo: true,
+    ...options,
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(async () => {
