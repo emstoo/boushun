@@ -587,7 +587,7 @@ test("[EXT-06, INV-04] a controller link is shown once whichever scan found its 
 // Runs scans with exports of several files and returns the current state. Devices are given as [id, last part of the MAC address, addresses].
 async function currentState(...scans) {
   const history = [];
-  for (const [index, { profile = "passive", neighbors = [], files, snmp, answers = [], cidr = "192.168.44.0/30", change = (item) => item }] of scans.entries()) {
+  for (const [index, { profile = "passive", neighbors = [], files, snmp, answers = [], cidr = "192.168.44.0/30", interfaces = INTERFACES, change = (item) => item }] of scans.entries()) {
     const evidence = Object.entries(files).map(([source]) => ({ id: `evidence:${source}:${index}`, type: "controller-export", source }));
     const from = (source) => ({ evidenceIds: [`evidence:${source}:${index}`] });
     const snapshot = await collectNetwork({
@@ -602,6 +602,7 @@ async function currentState(...scans) {
           if (answers.some((last) => args.includes(`192.168.44.${last}`))) return { stdout: "", stderr: "" };
           throw Object.assign(new Error("no answer"), { code: 1 });
         }
+        if (args.includes("address")) return { stdout: JSON.stringify(interfaces), stderr: "" };
         return args.includes("neigh") ? { stdout: JSON.stringify(neighbors), stderr: "" } : fixtureRunner(command, args);
       },
       controllerCollector: async () => ({
@@ -913,6 +914,87 @@ test("[EXT-06] an EUI-64 address that means unknown does not combine devices of 
   }
 });
 
+test("[EXT-06] a record without an id does not hide the local device that has the id from its address", async () => {
+  const unknown = [2, 3].map((address) => ({ ...neighbor(20, address), lladdr: undefined }));
+  const { links } = await collectWithController(unknown, [record("sw", 10), record(undefined, null, [2, 3], { evidenceIds: ["evidence:second"] })], [link("l", "sw", "device:ip:192.168.44.2")]);
+  assert.deepEqual(links, [["l", "sw", "device:ip:192.168.44.2"]]);
+});
+
+test("[EXT-06] a record belongs to the only device with its id and address if other exports use the id for further devices", async () => {
+  const [second, third] = ["second", "third"].map((name) => ({ evidenceIds: [`evidence:${name}`] }));
+  const records = [record("cam", 20, [2, 3]), record("cam", 30, [2], second), record("cam", null, [3], third), record("sw", 10, undefined, third)];
+  for (const order of [records, records.toReversed()]) {
+    const { devices, links } = await collectWithController([], order, [link("l", "sw", "cam", "evidence:third")]);
+    assert.deepEqual(links, [["l", "sw", "device:mac:02:00:00:00:00:20"]]);
+    assert.equal(devices.filter(({ id }) => id !== "device:self").length, 3);
+  }
+  // Several devices have the address of the record.
+  const { devices } = await collectWithController([], [...records.slice(0, 2), record("cam", null, [2], third)], []);
+  assert.equal(devices.filter(({ id }) => id !== "device:self").length, 3);
+});
+
+test("[EXT-06, INV-04] a response confirms no exported device if others could have answered", async () => {
+  const later = { files: { a: { devices: [["sw", 10, [10]]], links: [["sw", "camera"], ["sw", "phone"]] } } };
+  const state = async (camera, phone) => {
+    const { current, links } = await currentState({ profile: "standard", files: { a: { devices: [camera] }, b: { devices: [phone] } }, answers: [2] }, later);
+    return [current.devices.map(({ id }) => id).filter((id) => ["camera", "phone"].includes(id)), links.map(([id]) => id)];
+  };
+  for (const other of [null, 30]) assert.deepEqual(await state(["camera", other && 20, [2]], ["phone", other, [2]]), [[], []]);
+  // The record with a MAC address comes before the one without, as for SNMP.
+  assert.deepEqual(await state(["camera", 20, [2]], ["phone", null, [2]]), [["camera"], ["a:sw-camera"]]);
+  // The same applies to an answer with SNMP.
+  const { last } = await currentState({ profile: "deep", files: { a: { devices: [["camera", null, [2]]] }, b: { devices: [["phone", null, [2]]] } }, snmp: { target: 2, fdb: [] } });
+  assert.deepEqual(last.devices.filter(({ sourceKinds }) => sourceKinds?.includes("snmpv3")), []);
+});
+
+test("[EXT-06, INV-04] a link does not lead to a device of another export that had another MAC address before", async () => {
+  const sw = ["sw", 10, [10]];
+  const { links } = await currentState({ files: { a: { devices: [sw, ["cam", 20, [9]]] }, b: { devices: [["cam", 30, [9]]] } } }, { files: { a: { devices: [sw, ["cam"]], links: [["sw", "cam"]] }, b: { devices: [["cam", null, [9]]] } } });
+  assert.deepEqual(links, []);
+});
+
+test("[EXT-06, EXT-14, INV-04] a device that got the IP address of a removed one does not get its links", async () => {
+  const ap = ["ap", 20, [20]], before = { files: { a: { devices: [["sw", 10, [2]], ap] } }, neighbors: [neighbor(10, 2)] }, links = [["sw", "ap"]];
+  const deep = { ...before, profile: "deep", snmp: { target: 2, fdb: [20] } };
+  for (const between of [[], [{ ...before, profile: "standard", answers: [2] }], [before, { ...before, profile: "standard", answers: [2] }]]) {
+    const state = await currentState(deep, ...between, { files: { a: { devices: [["printer", null, [2]], ap], links } } });
+    assert.deepEqual(state.links, []);
+  }
+});
+
+test("[EXT-06, INV-04] scans with one EUI-64 address show one device", async () => {
+  const mac = "00:12:4b:00:01:23:45:67", unknown = [{ ...neighbor(20, 2), lladdr: undefined }], sw = ["sw", 10, [10]];
+  const before = { profile: "deep", files: { a: { devices: [["hub", null, [2], { mac }]] } }, neighbors: unknown };
+  for (const [id, address] of [["hub", 3], ["coordinator", null]]) {
+    const { current, links } = await currentState(before, { files: { a: { devices: [sw], links: [["sw", "hub"]] }, b: { devices: [[id, null, address && [address], { mac }]] } } });
+    assert.equal(current.devices.filter(({ eui64 }) => eui64).length, 1);
+    assert.deepEqual(links.map(([linkId]) => linkId), ["a:sw-hub"]);
+  }
+});
+
+test("[EXT-06] the order of the exports does not decide which device a local one is", async () => {
+  const unknown = [2, 3].map((address) => ({ ...neighbor(20, address), lladdr: undefined })), second = { evidenceIds: ["evidence:second"] };
+  const [zigbee, other] = ["00:12:4b:00:01:23:45:67", "00:12:4b:00:01:23:45:68"];
+  const sensors = [record("z1", null, [2], { mac: zigbee }), record("z2", null, [2], { ...second, mac: other })];
+  const named = [record("device:ip:192.168.44.2", 30, [2]), record("device:ip:192.168.44.3", 30, [3], second)];
+  for (const devices of [sensors, named]) {
+    const [first, last] = await Promise.all([devices, devices.toReversed()].map((order) => collectWithController(unknown, order, [])));
+    const describe = (result) => result.devices.map(({ id, mac, eui64, addresses }) => JSON.stringify([id, mac, eui64, addresses])).sort();
+    assert.deepEqual(describe(first), describe(last));
+  }
+  // Nothing shows which one of the sensors has the address.
+  const { devices } = await collectWithController(unknown, sensors, []);
+  assert.deepEqual(devices.filter(({ eui64 }) => eui64).map(({ id }) => id), ["z1", "z2"]);
+  // A record without such an address can be the same device.
+  const alone = await collectWithController(unknown, [sensors[0], record("other", null, [2], second)], []);
+  assert.deepEqual(alone.devices.filter(({ addresses }) => addresses.includes("192.168.44.2")).map(({ id, eui64 }) => [id, eui64]), [["device:ip:192.168.44.2", "00124b0001234567"]]);
+});
+
+test("[EXT-06, INV-04] an empty text is an id like any other", async () => {
+  const { links } = await currentState({ profile: "standard", files: { a: { devices: [["", null, [2]]] } }, answers: [2] }, { files: { a: { devices: [["sw", 10, [10]]], links: [["sw", ""]] } } });
+  assert.deepEqual(links, [["a:sw-", "10", "2"]]);
+});
+
 test("[EXT-06, INV-04] three exports can use one link id for different connections", async () => {
   const files = Object.fromEntries([20, 30, 40].map((last) => [`${last}`, { devices: [["sw", 10, [10]], [`x${last}`, last, [last]]], links: [["sw", `x${last}`]] }]));
   const { links } = await currentState({ files, change: (item) => ({ ...item, id: "uplink" }) });
@@ -921,7 +1003,13 @@ test("[EXT-06, INV-04] three exports can use one link id for different connectio
 
 test("[EXT-06, INV-04] a link to the scanner stays if its MAC address changes", async () => {
   const files = { a: { devices: [["3", 30, [30]], ["device:self"]], links: [["3", "device:self"]] } };
-  const { last } = await currentState({ files }, { files });
+  const withAddress = { a: { devices: [["3", 30, [30]], ["device:self", null, [1]]] } };
+  for (const first of [files, withAddress]) {
+    const { links } = await currentState({ files: first }, { files, interfaces: INTERFACES.map((item) => ({ ...item, address: "02:00:00:00:00:99" })) });
+    assert.deepEqual(links, [["a:3-device:self", "30", "99"]]);
+  }
+  const { current, last } = await currentState({ files }, { files, interfaces: INTERFACES.map((item) => ({ ...item, address: "02:00:00:00:00:99" })) });
+  assert.equal(current.devices.find(({ id }) => id === "device:self").mac, "02:00:00:00:00:99");
   assert.equal(last.exportedIds[0].ids[1].deviceId, undefined);
   assert.deepEqual(last.explicitLinks.map(({ target }) => target), ["device:self"]);
 });
@@ -1044,7 +1132,8 @@ test("[EXT-06] exported devices of two files with one id stay separate unless an
   const count = async (left, right) => {
     const { last } = await currentState({ files: { a: { devices: [["1", ...left]] }, b: { devices: [["1", ...right]] } } });
     const ids = last.devices.map((device) => device.id).filter((id) => id !== "device:self");
-    return new Set(ids).size;
+    assert.equal(new Set(ids).size, ids.length);
+    return ids.length;
   };
   assert.equal(await count([20], [null, [21]]), 2);
   assert.equal(await count([null, [21]], [20]), 2);

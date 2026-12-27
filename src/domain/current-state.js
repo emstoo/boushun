@@ -48,11 +48,11 @@ export function composeCurrentSnapshot(snapshots = []) {
   const { exportedIdsIn, isFoundBySnmp } = exportFacts();
   const isExportOnly = (snapshot, device) => isOnlyExported(device) && !isFoundBySnmp(snapshot, device);
   // A response comes from the device that something else than an export found at the address, if there is one.
-  // It confirms no exported device if several with different MAC addresses have the address.
+  // It confirms no exported device if several have the address, but one with a MAC address comes before the ones without.
   // Neither does a response from an address that another one of the devices in `newer` has now.
   const isUnconfirmed = (snapshot, device, newer) => isExportOnly(snapshot, device)
     && !device.addresses?.some((address) => responding.has(JSON.stringify([snapshot.id, address]))
-      && !snapshot.devices.some((other) => (!isExportOnly(snapshot, other) || haveDifferentMacs(other, device)) && other.addresses?.includes(address))
+      && !snapshot.devices.some((other) => (!isExportOnly(snapshot, other) || haveDifferentMacs(other, device) || !device.mac && other.id !== device.id) && other.addresses?.includes(address))
       && !newer.some((other) => other.addresses.includes(address) && !haveSameMac(other, device)));
   const { devices, currentIds, unconfirmed } = mergeDevices([...new Set([base, facts, ...newestFirst].filter(Boolean))], withExports, isUnconfirmed, exportedIdsIn);
   const discovery = {
@@ -209,14 +209,17 @@ function composeLinks({ history, facts, deep, devices, currentIds, unconfirmed, 
   for (const { id } of devices) respondingIds.delete(id);
   const idByMac = new Map(devices.filter((device) => normalizeMac(device.mac)).toReversed().map((device) => [normalizeMac(device.mac), device.id]));
   const idsByEui64 = Map.groupBy(devices.filter((device) => device.eui64), (device) => device.eui64);
+  // Adds the MAC address that an earlier scan showed for the id and IP address in the same file.
+  const withKnownMac = (record, records) => {
+    if (normalizeMac(record.device.mac)) return record;
+    const known = records.slice(0, records.indexOf(record)).findLast(({ device, declaredIn }) => normalizeMac(device?.mac) && record.files.includes(declaredIn) && sharesAddress(device, record.device));
+    return known ? { ...record, device: { ...record.device, mac: known.device.mac } } : record;
+  };
   // Returns what an export meant with an id in the last scan that found its device, and undefined if there is none.
   const meaningIn = (records, file) => {
     const own = records.filter(({ declaredIn, device }) => declaredIn === file && device !== undefined);
     const last = own.length ? lastDevice(own) : undefined;
-    if (!last || normalizeMac(last.device.mac)) return last;
-    // An earlier scan can have shown the MAC address of the device at this IP address.
-    const withMac = own.findLast(({ device }) => normalizeMac(device?.mac) && sharesAddress(device, last.device));
-    return withMac ? { ...last, device: { ...last.device, mac: withMac.device.mac } } : last;
+    return last && withKnownMac(last, records);
   };
   // Returns the device that an id means in an export, null if it is not certain, and undefined if no scan found one.
   const meaningOf = (records, file) => {
@@ -235,6 +238,8 @@ function composeLinks({ history, facts, deep, devices, currentIds, unconfirmed, 
     const records = meanings.get(id) ?? [];
     const meaning = meaningOf(records, file);
     if (meaning === null) return null;
+    // Only the scanner has this id, also if its MAC address changed.
+    if (meaning?.device.id === "device:self") return devices.some((device) => device.id === "device:self") ? "device:self" : null;
     const { eui64, addresses } = meaning?.device ?? {};
     const mac = normalizeMac(meaning ? meaning.device.mac : id.startsWith("device:mac:") ? id.slice("device:mac:".length) : null);
     if (mac && idByMac.has(mac)) return idByMac.get(mac);
@@ -242,7 +247,7 @@ function composeLinks({ history, facts, deep, devices, currentIds, unconfirmed, 
     // The current state contains only some of the scans, and not all of their devices. Another export can list the device now.
     // The same file can mean the same device at another address, but not if nothing confirmed the new address.
     const isInOtherFile = ({ files }) => meaning.isUncertain || files.length > 0 && meaning.files.length > 0 && !files.some((file) => meaning.files.includes(file));
-    const shown = meaning ? records.filter((record) => record.device && currentIds.get(record.snapshot)?.get(record.device.id) && isSame(record, meaning, isInOtherFile(record))) : [];
+    const shown = meaning ? records.filter((record) => record.device && (currentIds.get(record.snapshot)?.get(record.device.id) ?? null) !== null && isSame(withKnownMac(record, records), meaning, isInOtherFile(record))) : [];
     const current = shown.length ? lastDevice(shown) : null;
     if (current) return currentIds.get(current.snapshot).get(current.device.id);
     const isAddress = !addresses || addresses.some((address) => id === `device:ip:${address}`);
@@ -294,7 +299,8 @@ function mergeDevices(snapshots, withExports, isUnconfirmed, exportedIdsIn) {
   const devices = [];
   const currentIds = new Map();
   const unconfirmed = new Set();
-  // The MAC address and exported ids of each device, also if it got them from another scan. `ownMac` is only its own one.
+  // The MAC address and exported ids of each device, also if it got them from another scan. `ownMac` is only its own one,
+  // and an IP address alone does not connect a device with the exported ids of another scan.
   const origins = new Map();
   for (const [index, snapshot] of snapshots.entries()) {
     const ids = new Map();
@@ -315,7 +321,7 @@ function mergeDevices(snapshots, withExports, isUnconfirmed, exportedIdsIn) {
         gone.push(stored);
         continue;
       }
-      exported.push([device, origin.exportKeys]);
+      if (certain) exported.push([device, origin.exportKeys]);
       const id = certain ? device.id : null;
       // Releases up to v0.2.1 could store different devices with the same id.
       ids.set(candidate.id, !ids.has(candidate.id) || ids.get(candidate.id) === id ? id : null);
@@ -359,7 +365,10 @@ function mergeDevice(devices, newer, candidate, origins, origin, isGone) {
   const self = devices.find((device) => device.id === "device:self");
   if (candidate.id === "device:self") return { device: self, certain: Boolean(self) };
   const sameMac = origin.mac ? devices.filter((device) => origins.get(device).ownMac === origin.mac) : [];
-  const identified = sameMac.find((device) => device.id === candidate.id) ?? sameMac[0] ?? newer.find(isSameExport)?.device ?? devices.find(isSameId);
+  // A scan can store several devices with one EUI-64 address, because exports give them different ids.
+  const sameEui64 = candidate.eui64 ? newer.filter(({ device }) => device.eui64 === candidate.eui64 && isPossible(device)) : [];
+  const identified = sameMac.find((device) => device.id === candidate.id) ?? sameMac[0] ?? newer.find(isSameExport)?.device ?? devices.find(isSameId)
+    ?? (sameEui64.length === 1 ? sameEui64[0].device : undefined);
   if (!identified && isGone) return {};
   const current = identified
     ?? (origin.mac ? devices.find((device) => origins.get(device).mac === origin.mac) : null)
