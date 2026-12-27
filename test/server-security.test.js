@@ -25,6 +25,67 @@ test("[API-06] security headers cover API, static, not-found, and error response
   }
 });
 
+test("[API-03, API-04] values of the wrong type and invalid URLs are client errors", async (t) => {
+  const noScan = async () => { throw new Error("A scan started"); };
+  // Without an allowed range, the server rejects the requests before it reads the ports and the interval.
+  const { baseUrl, server, store } = await startServer(t, {
+    allowedCIDRs: ["192.168.50.0/24"], tcpServiceCollector: noScan, udpServiceCollector: noScan,
+  });
+  const schedule = { protocol: "tcp", cidr: "192.168.50.0/24", preset: "lan-common", customPorts: "", intervalMinutes: 60 };
+  const { schedule: { id } } = await store.saveServiceSchedule(schedule);
+  const before = await store.read();
+  // JSON objects like this one cannot be converted to text or a number.
+  const unprintable = { toString: null };
+  const split = { sourceId: "device:nas", targetId: "device:other" };
+  const requests = [
+    ["POST", "/api/tcp-service-scan", { ...schedule, customPorts: unprintable }, /TCP ports must be text/],
+    ["POST", "/api/udp-service-scan", { ...schedule, preset: "safe-common", customPorts: [unprintable] }, /UDP ports must be text/],
+    ["POST", "/api/schedules", { ...schedule, customPorts: unprintable }, /TCP ports must be text/],
+    ["POST", "/api/schedules", { ...schedule, intervalMinutes: unprintable }, /interval must be between/],
+    ["PATCH", `/api/schedules/${encodeURIComponent(id)}`, { intervalMinutes: unprintable }, /interval must be between/],
+    ...[5, "device:nas", {}, unprintable].flatMap((value) => [
+      ["POST", "/api/overrides/merge", { sourceIds: value }, /merge requires/],
+      ["POST", "/api/overrides/split", { ...split, addresses: value }, /split requires/],
+    ]),
+    ["POST", "/api/database/import/preview", { version: 2, snapshots: [], unknown: "NESTED" }, /nested more than 200/],
+    ["POST", "/api/database/import", { confirmation: "IMPORT", database: { version: 2, snapshots: [], unknown: "NESTED" } }, /nested more than 200/],
+  ];
+  for (const [method, pathname, body, expected] of requests) {
+    // JSON.stringify() cannot write such deep nesting either.
+    const text = JSON.stringify(body).replace('"NESTED"', "[".repeat(5_000) + "]".repeat(5_000));
+    const response = await fetch(`${baseUrl}${pathname}`, { method, headers: { "content-type": "application/json" }, body: text });
+    const { error } = await response.json();
+    assert.equal(response.status, 400, `${method} ${pathname} ${text.slice(0, 120)}: ${error}`);
+    assert.match(error, expected, `${method} ${pathname}`);
+  }
+  for (const target of ["//", "http://["]) {
+    const status = await new Promise((resolve, reject) => {
+      httpRequest({ host: "127.0.0.1", port: server.address().port, path: target }, (response) => {
+        response.resume();
+        resolve(response.statusCode);
+      }).on("error", reject).end();
+    });
+    assert.equal(status, 400, target);
+  }
+  assert.deepEqual(await store.read(), before);
+});
+
+test("[API-05] a response that cannot be built ends with an error instead of staying open", async (t) => {
+  const { baseUrl, store } = await startServer(t);
+  const state = await store.read();
+  // JSON cannot represent a BigInt, so serializing the response fails.
+  const damaged = { ...state, settings: { ...state.settings, unserializable: 1n } };
+  store.read = async () => damaged;
+  store.exportDatabase = async () => ({ exportedAt: new Date(0).toISOString(), state: damaged });
+  for (const pathname of ["/api/settings", "/api/export", "/api/database/export"]) {
+    const response = await fetch(`${baseUrl}${pathname}`, { signal: AbortSignal.timeout(5_000) });
+    assert.equal(response.status, 500, pathname);
+    assert.equal(response.headers.get("content-disposition"), null);
+    assert.match((await response.json()).error, /BigInt/);
+  }
+  assert.equal((await fetch(`${baseUrl}/api/health`)).status, 200);
+});
+
 test("[API-04, DB-09] malformed and oversized bodies are rejected without changing state", async (t) => {
   const { baseUrl, directory } = await startServer(t);
   const before = await (await fetch(`${baseUrl}/api/database`)).json();
@@ -207,8 +268,9 @@ async function startServer(t, options = {}) {
     port: 0,
     dataDirectory: directory,
     startScheduler: false,
-    collector: options.collector ?? (async () => collectDemo()),
+    collector: async () => collectDemo(),
     demo: true,
+    ...options,
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(async () => {

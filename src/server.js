@@ -156,7 +156,7 @@ export async function createBoushunServer(options = {}) {
     try {
       setSecurityHeaders(response);
       assertRequestBoundary(request, config.host);
-      const url = new URL(request.url, "http://boushun.invalid");
+      const url = parseRequestUrl(request.url);
 
       if (request.method === "GET" && url.pathname === "/api/health") {
         return json(response, 200, { status: "ok", scanning: Boolean(scans.active()), activeScan: scans.active(), demo: config.demo });
@@ -358,12 +358,7 @@ export async function createBoushunServer(options = {}) {
       if (request.method === "GET" && url.pathname === "/api/database/export") {
         const database = await store.exportDatabase();
         const stamp = database.exportedAt.replaceAll(":", "-").replace(/\.\d{3}Z$/, "Z");
-        response.writeHead(200, {
-          "content-type": "application/json; charset=utf-8",
-          "content-disposition": `attachment; filename="boushun-database-${stamp}.json"`,
-          "cache-control": "no-store",
-        });
-        return response.end(`${JSON.stringify(database, null, 2)}\n`);
+        return download(response, `boushun-database-${stamp}.json`, "application/json", `${JSON.stringify(database, null, 2)}\n`);
       }
 
       if (request.method === "POST" && url.pathname === "/api/database/import/preview") {
@@ -560,12 +555,7 @@ export async function createBoushunServer(options = {}) {
         const topologies = buildTopologyViews(snapshot, state.overrides, state.settings);
         // Imported ids may contain characters that a header or a file name cannot hold.
         const fileId = String(snapshot?.id ?? "empty").replace(/[^\w.:-]+/g, "_");
-        response.writeHead(200, {
-          "content-type": "application/json; charset=utf-8",
-          "content-disposition": `attachment; filename="boushun-${fileId}.json"`,
-          "cache-control": "no-store",
-        });
-        return response.end(`${JSON.stringify({ snapshot, inventory: snapshot?.inventory, topologies, overrides: state.overrides, settings: state.settings, notifications: state.notifications, sourceHealth: buildSourceHealth(rawSnapshot, state.snapshots), presence: buildPresence(state), tcpServiceObservation: buildTcpServiceObservation(state, snapshot), udpServiceObservation: buildUdpServiceObservation(state, snapshot) }, null, 2)}\n`);
+        return download(response, `boushun-${fileId}.json`, "application/json", `${JSON.stringify({ snapshot, inventory: snapshot?.inventory, topologies, overrides: state.overrides, settings: state.settings, notifications: state.notifications, sourceHealth: buildSourceHealth(rawSnapshot, state.snapshots), presence: buildPresence(state), tcpServiceObservation: buildTcpServiceObservation(state, snapshot), udpServiceObservation: buildUdpServiceObservation(state, snapshot) }, null, 2)}\n`);
       }
 
       if (request.method === "GET" && STATIC_FILES.has(url.pathname)) {
@@ -605,7 +595,8 @@ export async function createBoushunServer(options = {}) {
     const latest = composeCurrentSnapshot(state.snapshots);
     if (input.protocol === "tcp") resolveTcpServicePorts(input.preset || "lan-common", input.customPorts, latest);
     else resolveUdpServicePorts(input.preset || "safe-common", input.customPorts);
-    const intervalMinutes = Number(input.intervalMinutes);
+    // Number() throws for some objects.
+    const intervalMinutes = typeof input.intervalMinutes === "object" ? NaN : Number(input.intervalMinutes);
     if (!Number.isInteger(intervalMinutes) || intervalMinutes < 15 || intervalMinutes > 10_080) {
       throw requestError("Schedule interval must be between 15 and 10080 minutes");
     }
@@ -650,23 +641,29 @@ function setSecurityHeaders(response) {
 }
 
 function json(response, status, body) {
+  // An error after the headers are sent could not be reported any more.
+  const contents = `${JSON.stringify(body)}\n`;
   response.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store",
   });
-  response.end(`${JSON.stringify(body)}\n`);
+  response.end(contents);
+}
+
+function download(response, fileName, contentType, contents) {
+  response.writeHead(200, {
+    "content-type": `${contentType}; charset=utf-8`,
+    "content-disposition": `attachment; filename="${fileName}"`,
+    "cache-control": "no-store",
+  });
+  response.end(contents);
 }
 
 function csv(response, fileName, rows, columns = rows.length ? Object.keys(rows[0]) : []) {
   const contents = [columns, ...rows.map((row) => columns.map((column) => row[column]))]
     .map((row) => row.map(csvCell).join(","))
     .join("\n");
-  response.writeHead(200, {
-    "content-type": "text/csv; charset=utf-8",
-    "content-disposition": `attachment; filename="${fileName}"`,
-    "cache-control": "no-store",
-  });
-  response.end(`\ufeff${contents}${contents ? "\n" : ""}`);
+  download(response, fileName, "text/csv", `\ufeff${contents}${contents ? "\n" : ""}`);
 }
 
 function csvCell(value) {
@@ -782,6 +779,14 @@ function requestError(message) {
   const error = new Error(message);
   error.code = "BAD_REQUEST";
   return error;
+}
+
+function parseRequestUrl(value) {
+  try {
+    return new URL(value, "http://boushun.invalid");
+  } catch {
+    throw requestError("The request URL is not valid");
+  }
 }
 
 function decodePathSegment(segment) {

@@ -9,6 +9,8 @@ const DATABASE_FORMAT = "boushun-database";
 const LEGACY_DATABASE_FORMATS = new Set(["lantern-database"]);
 const DATABASE_SCHEMA_VERSION = 2;
 const MAX_DATABASE_BACKUPS = 5;
+// Copying and saving a database is recursive, so extreme nesting would exhaust the call stack.
+const MAX_DATABASE_DEPTH = 200;
 const DEFAULT_FILE_SYSTEM = { chmod, mkdir, readFile, readdir, rename, unlink, writeFile };
 
 export class JsonStore {
@@ -323,6 +325,7 @@ export class JsonStore {
 
 function validateDatabaseImport(input, maxSnapshots) {
   if (!isRecord(input)) throw badRequest("The database import must be a JSON object");
+  if (isNestedDeeperThan(input, MAX_DATABASE_DEPTH)) throw badRequest(`Database values must not be nested more than ${MAX_DATABASE_DEPTH} levels deep`);
   let candidate = input;
   if (Object.hasOwn(input, "format")) {
     if (![DATABASE_FORMAT, ...LEGACY_DATABASE_FORMATS].includes(input.format) || input.schemaVersion !== DATABASE_SCHEMA_VERSION || !isRecord(input.state)) {
@@ -372,6 +375,11 @@ function summarizeDatabase(state) {
     schedules: state.settings.serviceSchedules.length,
     notifications: state.notifications.length,
   };
+}
+
+function isNestedDeeperThan(value, depth) {
+  if (value === null || typeof value !== "object") return false;
+  return depth === 0 || Object.values(value).some((item) => isNestedDeeperThan(item, depth - 1));
 }
 
 function isRecord(value) {
@@ -486,7 +494,7 @@ function sanitizeDeviceOverride(input) {
 }
 
 function sanitizeMerge(input) {
-  const sourceIds = [...new Set((input?.sourceIds ?? []).filter((id) => typeof id === "string" && id.length <= 200))];
+  const sourceIds = [...new Set((Array.isArray(input?.sourceIds) ? input.sourceIds : []).filter((id) => typeof id === "string" && id.length <= 200))];
   if (sourceIds.length < 2 || sourceIds.length > 20) throw badRequest("A merge requires between 2 and 20 sourceIds");
   return {
     id: `merge:${crypto.randomUUID()}`,
@@ -498,7 +506,7 @@ function sanitizeMerge(input) {
 }
 
 function sanitizeSplit(input) {
-  const addresses = [...new Set((input?.addresses ?? []).filter((value) => typeof value === "string" && value.length <= 64))];
+  const addresses = [...new Set((Array.isArray(input?.addresses) ? input.addresses : []).filter((value) => typeof value === "string" && value.length <= 64))];
   if (!validId(input?.sourceId) || !validId(input?.targetId) || !addresses.length) {
     throw badRequest("A split requires sourceId, targetId, and at least one address");
   }
