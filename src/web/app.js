@@ -268,6 +268,8 @@ function renderGraph() {
   dom["graph-empty-copy"].textContent = emptyCopy[1];
 
   const positions = computeTopologyLayout(nodes, links, state.view, state.positions, { nodeWidth: NODE_WIDTH, nodeHeight: NODE_HEIGHT });
+  // Cards move away from a dragged card when it is dropped, not while it passes over them.
+  if (state.drag) for (const { id } of nodes) if (Object.hasOwn(state.drag.positions, id)) positions[id] = state.drag.positions[id];
   const bounds = graphBounds(nodes, positions);
   svg.setAttribute("viewBox", `0 0 ${bounds.width} ${bounds.height}`);
   svg.replaceChildren();
@@ -341,7 +343,7 @@ function renderGraph() {
       [subtitle, node.subtitle || node.role],
     );
 
-    group.addEventListener("pointerdown", (event) => startDrag(event, node.id, position));
+    group.addEventListener("pointerdown", (event) => startDrag(event, node.id, positions));
     group.addEventListener("click", () => {
       if (!state.suppressClick) openDetail(node, "node");
     });
@@ -379,14 +381,15 @@ function edgePath(source, target) {
   return `M ${x1} ${y1} C ${x1} ${middleY}, ${x2} ${middleY}, ${x2} ${y2}`;
 }
 
-function startDrag(event, id, position) {
+function startDrag(event, id, positions) {
   if (event.button !== 0) return;
   event.stopPropagation();
   const point = worldGraphPoint(event);
   state.drag = {
     id,
-    offsetX: point.x - position.x,
-    offsetY: point.y - position.y,
+    positions,
+    offsetX: point.x - positions[id].x,
+    offsetY: point.y - positions[id].y,
     startX: point.x,
     startY: point.y,
     moved: false,
@@ -401,10 +404,12 @@ function dragMove(event) {
   if (Math.hypot(point.x - state.drag.startX, point.y - state.drag.startY) > 3) {
     state.drag.moved = true;
   }
-  state.positions[`${state.view}:${state.drag.id}`] = {
+  const position = {
     x: Math.max(5, Math.round(point.x - state.drag.offsetX)),
     y: Math.max(5, Math.round(point.y - state.drag.offsetY)),
   };
+  state.positions[`${state.view}:${state.drag.id}`] = position;
+  state.drag.positions[state.drag.id] = position;
   renderGraph();
 }
 
@@ -413,7 +418,10 @@ async function dragEnd() {
   if (!state.drag) return;
   state.suppressClick = state.drag.moved;
   state.drag = null;
-  if (state.suppressClick) setTimeout(() => { state.suppressClick = false; }, 0);
+  if (state.suppressClick) {
+    renderGraph();
+    setTimeout(() => { state.suppressClick = false; }, 0);
+  }
   try {
     await runtime.saveLayout(state.positions);
   } catch (error) {

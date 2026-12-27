@@ -184,6 +184,32 @@ test("[UI-10] drag, pan, wheel, button zoom, and reset keep pins and viewport se
   await expect.poll(async () => Object.keys((await (await page.request.get(`${demo.baseURL}/api/state`)).json()).layout).length).toBe(0);
 });
 
+test("[UI-10, TOP-17] a card under a dragged card stays until the drop and then moves clear of it", async ({ page }) => {
+  await openDemo(page);
+  const dragged = page.locator(".graph-node", { hasText: "storage.demo.test" });
+  const id = await page.locator(".graph-node").evaluateAll((elements) =>
+    elements.findIndex((element) => !element.textContent.includes("storage.demo.test") && element.classList.contains("role-host")));
+  const covered = page.locator(".graph-node").nth(id);
+  const before = await covered.getAttribute("transform");
+  const target = await covered.locator(".node-card").boundingBox();
+  const start = await dragged.locator(".node-card").boundingBox();
+  const send = (type, x, y) => page.evaluate(([name, clientX, clientY]) =>
+    window.dispatchEvent(new PointerEvent(name, { bubbles: true, button: 0, clientX, clientY })), [type, x, y]);
+  await dragged.dispatchEvent("pointerdown", { button: 0, clientX: start.x + 20, clientY: start.y + 20 });
+  await send("pointermove", target.x + 30, target.y + 25);
+  await expect(covered).toHaveAttribute("transform", before);
+  await send("pointerup", target.x + 30, target.y + 25);
+  await expect(covered).not.toHaveAttribute("transform", before);
+  const overlapping = await page.locator(".graph-node").evaluateAll((elements) => {
+    const boxes = elements.map((element) => element.querySelector(".node-card").getBoundingClientRect());
+    return boxes.flatMap((a, index) => boxes.slice(index + 1)
+      .filter((b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom)).length;
+  });
+  expect(overlapping).toBe(0);
+  await page.getByRole("button", { name: "Reset layout" }).click();
+  await expect(covered).toHaveAttribute("transform", before);
+});
+
 test("[UI-05, UI-06, UI-07] service results and bounded custom-port previews stay distinct", async ({ page }) => {
   await openDemo(page);
   await page.locator('.nav-item[data-section="ports"]').click();

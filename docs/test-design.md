@@ -216,6 +216,7 @@ Fixtures include an unchanged STALE neighbor, REACHABLE/PERMANENT/NOARP entries,
 | TOP-14 | P1 | Save fractional, negative, over-20000, NaN, or invalid-ID positions | Keep only valid positions, round them, and clamp them to the supported range |
 | TOP-15 | P2 | Zoom, pan, convert coordinates, and hit limits | Preserve the pointer center, clamp scale to 0.35–4, and restore defaults on reset |
 | TOP-16 | P1 | Load the built-in demo without external collection | Produce an internally consistent state with valid evidence references, evidence-backed physical links, a logical Internet path, and representative confidence levels in every topology view |
+| TOP-17 | P1 | Place cards automatically while other cards are pinned, and drop a card on another one | Automatic cards never overlap each other or a pinned card. Pinned cards stay where the user put them, only the covered cards move, and they move when the dragged card is dropped |
 
 #### MAC-centered device timeline
 
