@@ -26,10 +26,13 @@ test("[API-06] security headers cover API, static, not-found, and error response
 });
 
 test("[API-03, API-04] values of the wrong type and invalid URLs are client errors", async (t) => {
+  // Every kind of scan starts with the collector. The server also uses it once for a new demo database.
+  let collections = 0;
+  const collector = async () => { collections += 1; return collectDemo(); };
   const noScan = async () => { throw new Error("A scan started"); };
   // Without an allowed range, the server rejects the requests before it reads the ports and the interval.
   const { baseUrl, server, store } = await startServer(t, {
-    allowedCIDRs: ["192.168.50.0/24"], tcpServiceCollector: noScan, udpServiceCollector: noScan,
+    allowedCIDRs: ["192.168.50.0/24"], collector, tcpServiceCollector: noScan, udpServiceCollector: noScan,
   });
   const schedule = { protocol: "tcp", cidr: "192.168.50.0/24", preset: "lan-common", customPorts: "", intervalMinutes: 60 };
   const { schedule: { id } } = await store.saveServiceSchedule(schedule);
@@ -38,6 +41,8 @@ test("[API-03, API-04] values of the wrong type and invalid URLs are client erro
   const unprintable = { toString: null };
   const split = { sourceId: "device:nas", targetId: "device:other" };
   const requests = [
+    ...[5, 0, false, ["192.168.50.0/24"], unprintable, "NESTED"].map((cidr) => (
+      ["POST", "/api/scan", { profile: "passive", cidr }, /range must be text/])),
     ["POST", "/api/tcp-service-scan", { ...schedule, customPorts: unprintable }, /TCP ports must be text/],
     ["POST", "/api/udp-service-scan", { ...schedule, preset: "safe-common", customPorts: [unprintable] }, /UDP ports must be text/],
     ["POST", "/api/schedules", { ...schedule, customPorts: unprintable }, /TCP ports must be text/],
@@ -67,6 +72,7 @@ test("[API-03, API-04] values of the wrong type and invalid URLs are client erro
     });
     assert.equal(status, 400, target);
   }
+  assert.equal(collections, 1);
   assert.deepEqual(await store.read(), before);
 });
 
