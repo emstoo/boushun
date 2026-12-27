@@ -557,6 +557,29 @@ test("[INV-04, EXT-06] the id of an export comes before an IP address that anoth
   }
 });
 
+test("[INV-04, EXT-06, EXT-14] an IP address that two devices of a scan had connects none, also if one has no MAC address", () => {
+  const first = { ...device("first", 21, 20), name: "First" }, second = { ...device("second", null, 20), name: "Second" }, sw = device("switch", 10, 10);
+  const deep = (...devices) => snapshot("1", "deep", { devices: [sw, ...devices], explicitLinks: [uplink("switch", "second", { id: "link:fdb", label: "fdb" })] });
+  for (const now of [device("first", 21, 20), device("now", null, 20)]) for (const order of [[first, second], [second, first]]) {
+    const state = composeCurrentSnapshot([deep(...order), withUnresolved(snapshot("2", "passive", { devices: [sw, now] }))]);
+    assert.equal(state.devices.find(({ id }) => id === "device:second")?.name, "Second");
+    assert.deepEqual(state.explicitLinks.map(({ target }) => target), ["device:second"]);
+  }
+});
+
+test("[INV-04, EXT-06] an id that several files gave to different devices of a scan connects none of them", () => {
+  const files = ["/a.json", "/b.json", "/c.json"], evidence = files.map((source) => ({ id: `evidence:${source}`, type: "controller-export", source }));
+  const exported = (id, last, items) => ({ ...device(id, last, 20), name: id, source: "controller-export", evidenceIds: items.map(({ id: item }) => item) });
+  const idsOf = (...devices) => files.map((file, index) => ({ file, ids: [{ id: "x", deviceId: `device:${devices[index]}` }] }));
+  const now = { ...withUnresolved(snapshot("2", "passive", { evidence, devices: [exported("x", null, evidence)] })), exportedIds: idsOf("x", "x", "x") };
+  const earlier = [exported("one", 21, [evidence[0]]), exported("two", 22, [evidence[1]]), exported("three", null, [evidence[2]])];
+  for (const devices of [earlier, earlier.toReversed()]) {
+    const deep = snapshot("1", "deep", { evidence, devices: devices.map((item) => ({ ...item, sourceKinds: ["controller-export", "neighbor-cache"] })), exportedIds: idsOf("one", "two", "three") });
+    const state = composeCurrentSnapshot([withUnresolved(deep), now]);
+    assert.deepEqual(state.devices.map(({ id, name }) => [id, name]).sort(), [["device:one", "one"], ["device:three", "three"], ["device:two", "two"], ["device:x", "x"]]);
+  }
+});
+
 test("[INV-04] an EUI-64 address of an earlier scan keeps older devices with another one separate", () => {
   const hub = (id, last, name) => ({ ...device(id, null, 20), name, ...(last ? { eui64: `00124b00012345${last}` } : {}) });
   const state = composeCurrentSnapshot([snapshot("1", "deep", { devices: [hub("a", 67, "A")] }), snapshot("2", "standard", { devices: [hub("b", 68, "B")], scan: { method: "icmp-echo", cidr: "192.168.50.0/24", responsive: [] } }), withUnresolved(snapshot("3", "passive", { devices: [hub("c", null, null)] }))]);

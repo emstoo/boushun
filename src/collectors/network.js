@@ -207,7 +207,7 @@ function applyController(snapshot, controller, earlierIds = new Map()) {
   });
   // Exports can give a local device several EUI-64 addresses. Then nothing shows which one it has.
   for (const [device, found] of eui64s) if (found.size === 1) [device.eui64] = found;
-  assignIds(records, localDevices, snapshot.devices);
+  assignIds(records, localDevices, snapshot.devices, earlierIds);
   const byOwnId = new Map(snapshot.devices.filter((item) => item.mac).map((item) => [ownDeviceId(item), item]));
   const exported = records.map(({ input, device, identified, file }) => {
     // In its file, a record without an id has the generated one, also if other files use that for another device.
@@ -291,9 +291,10 @@ function groupByDevice(inputs, fileOf, localsOf) {
  * Gives the devices that only exports contain their ids, after all records were
  * matched. If an id means several devices, none of these keeps it. Otherwise names
  * and merges saved for one could apply to another. A local device keeps its id,
- * because it has it without any export too.
+ * because it has it without any export too. A file that lists an id without an
+ * address means the device that `earlierIds` has for it.
  */
-function assignIds(records, localDevices, devices) {
+function assignIds(records, localDevices, devices, earlierIds) {
   const wantedIds = new Map();
   const claims = new Map();
   const claim = (id, device) => claims.set(id, new Set(claims.get(id)).add(device));
@@ -304,6 +305,10 @@ function assignIds(records, localDevices, devices) {
   }
   for (const device of localDevices) claim(device.id, device);
   const ambiguous = new Set([...claims].filter(([, claimants]) => claimants.size > 1).map(([id]) => id));
+  for (const { input, device, file } of records) {
+    const earlier = device ? null : earlierIds.get(file)?.get(input.id);
+    if (earlier && [...claims.get(input.id) ?? []].some((claimant) => haveDifferentHardware(claimant, earlier))) ambiguous.add(input.id);
+  }
   for (const [device, items] of wantedIds) {
     device.id = items.map(({ input }) => input.id ?? null).find((id) => id !== null && !ambiguous.has(id)) ?? null;
   }
