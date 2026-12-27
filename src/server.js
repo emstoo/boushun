@@ -277,6 +277,7 @@ export async function createBoushunServer(options = {}) {
         if (!new Set(["local", "passive", "standard", "deep"]).has(profile)) {
           return json(response, 400, { error: "profile must be local, passive, standard, or deep" });
         }
+        if (body.cidr !== undefined && body.cidr !== null && typeof body.cidr !== "string") throw requestError("The scan range must be text");
         try {
           if (databaseMutationActive) throw conflictError("Database maintenance is in progress");
           const generation = databaseGeneration;
