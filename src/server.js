@@ -168,7 +168,7 @@ export async function createBoushunServer(options = {}) {
         do {
           generation = databaseGeneration;
           state = await store.read();
-        } while (generation !== databaseGeneration);
+        } while (databaseMutationActive || generation !== databaseGeneration);
         const rawSnapshot = composeCurrentSnapshot(state.snapshots);
         const rawPrevious = composeCurrentSnapshot(state.snapshots.slice(0, -1));
         const snapshot = projectSnapshot(rawSnapshot, state);

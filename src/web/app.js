@@ -123,6 +123,8 @@ async function loadState() {
 }
 
 function applyPayload(payload) {
+  // The dragged card belongs to a database that is gone.
+  if (state.payload && state.payload.databaseGeneration !== payload.databaseGeneration) cancelDrag();
   state.payload = payload;
   state.savedPositions = payload.layout ?? {};
   updatePositions();
@@ -481,7 +483,7 @@ async function resetLayout() {
  */
 function saveLayout(change) {
   const { databaseGeneration } = state.payload;
-  state.layoutChanges.push(change);
+  state.layoutChanges.push({ change, databaseGeneration });
   updatePositions();
   const save = state.layoutSaves.then(async () => {
     try {
@@ -501,7 +503,9 @@ function saveLayout(change) {
 }
 
 function updatePositions() {
-  state.positions = state.layoutChanges.reduce((positions, change) => change(positions), state.savedPositions);
+  // Changes to a replaced database still wait for their rejection, but do not belong to the shown one.
+  state.positions = state.layoutChanges.filter((item) => item.databaseGeneration === state.payload.databaseGeneration)
+    .reduce((positions, { change }) => change(positions), state.savedPositions);
 }
 
 function viewportPoint(event) {

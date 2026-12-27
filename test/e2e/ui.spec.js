@@ -248,7 +248,7 @@ test("[UI-10, TOP-13, TOP-18] resetting the layout removes pins without a view n
   await expect(node).toHaveAttribute("transform", "translate(700 300)");
   await page.getByRole("button", { name: "Reset layout" }).click();
   await expect(node).not.toHaveAttribute("transform", "translate(700 300)");
-  expect(await savedLayout(page)).toEqual(others);
+  await expect.poll(() => savedLayout(page)).toEqual(others);
 });
 
 test("[UI-10, TOP-18] a card dropped while the layout is being reset is saved after the reset", async ({ page }) => {
@@ -349,6 +349,64 @@ test("[UI-10, TOP-18] the answer to a reset does not change a database that was 
   release();
   await expect(node).toHaveAttribute("transform", "translate(700 300)");
   expect(await savedLayout(page)).toEqual(layout);
+});
+
+test("[UI-10, TOP-18] a change that waits for another save does not reach a database that was imported since then", async ({ page }) => {
+  await openDemo(page);
+  const node = page.locator(".graph-node", { hasText: "storage.demo.test" });
+  const database = await (await page.request.get(`${demo.baseURL}/api/database/export`)).json();
+  database.state.layout = { "logical:device:nas": { x: 700, y: 300 } };
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const statuses = [];
+  await page.route("**/api/layout", async (route) => {
+    if (!statuses.length) await held;
+    const response = await route.fetch();
+    statuses.push(response.status());
+    await route.fulfill({ response });
+  });
+  await dragCard(node);
+  await page.getByRole("button", { name: "Reset layout" }).click();
+  await page.request.post(`${demo.baseURL}/api/database/import`, { data: { confirmation: "IMPORT", database } });
+  await refreshSources(page);
+  await expect(node).toHaveAttribute("transform", "translate(700 300)");
+  release();
+  await expect.poll(() => statuses).toEqual([409, 409]);
+  await expect(page.locator("#toast")).toContainText("Layout was not reset: The database changed");
+  await expect(node).toHaveAttribute("transform", "translate(700 300)");
+  expect(await savedLayout(page)).toEqual(database.state.layout);
+});
+
+test("[UI-10, TOP-18] a card that is dragged while the database is replaced is not pinned in the new one", async ({ page }) => {
+  await openDemo(page);
+  const node = page.locator(".graph-node", { hasText: "storage.demo.test" });
+  const database = await (await page.request.get(`${demo.baseURL}/api/database/export`)).json();
+  const saves = [];
+  page.on("request", (request) => { if (request.url().endsWith("/api/layout")) saves.push(request.method()); });
+  const box = await node.locator(".node-card").boundingBox();
+  const before = await node.getAttribute("transform");
+  const send = (type) => page.evaluate(([name, clientX, clientY]) =>
+    window.dispatchEvent(new PointerEvent(name, { button: 0, clientX, clientY })), [type, box.x + 60, box.y + 160]);
+  await node.dispatchEvent("pointerdown", { button: 0, clientX: box.x + 20, clientY: box.y + 20 });
+  await send("pointermove");
+  await expect(node).not.toHaveAttribute("transform", before);
+  await page.request.post(`${demo.baseURL}/api/database/import`, { data: { confirmation: "IMPORT", database } });
+  await refreshSources(page);
+  await send("pointerup");
+  await dragCard(page.locator(".graph-node.role-scanner"));
+  await expect.poll(async () => Object.keys(await savedLayout(page))).toEqual(["logical:device:self"]);
+  expect(saves).toHaveLength(1);
+});
+
+test("[UI-10, TOP-18] a card whose position cannot be saved returns to its place", async ({ page }) => {
+  await openDemo(page);
+  const node = page.locator(".graph-node", { hasText: "storage.demo.test" });
+  const before = await node.getAttribute("transform");
+  await page.route("**/api/layout", (route) => route.fulfill({ status: 500, json: { error: "disk full" } }));
+  await dragCard(node);
+  await expect(page.locator("#toast")).toHaveText("Layout was not saved: disk full");
+  await expect(node).toHaveAttribute("transform", before);
+  expect(await savedLayout(page)).toEqual({});
 });
 
 test("[UI-10, TOP-18] the layout can be changed on a page that was opened during a scan", async ({ page }) => {

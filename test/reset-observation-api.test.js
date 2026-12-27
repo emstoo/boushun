@@ -142,3 +142,31 @@ test("[API-01, TOP-18] a state that is read during an import matches its databas
   assert.equal(during.databaseGeneration, after.databaseGeneration);
   assert.deepEqual(during.layout, after.layout);
 });
+
+test("[API-01, TOP-18] a state that is read before an import has ended waits for its database generation", async (t) => {
+  const app = await serve(t, { dataDirectory: await mkdtemp(path.join(os.tmpdir(), "boushun-generation-")), collector: async () => collectDemo() });
+  const database = await app.store.exportDatabase();
+  database.state.layout = { "logical:device:self": { x: 10, y: 10 } };
+  const importDatabase = app.store.importDatabase.bind(app.store);
+  const read = app.store.read.bind(app.store);
+  let release, stored, readAgain, reads = 0;
+  const held = new Promise((resolve) => { release = resolve; });
+  const isStored = new Promise((resolve) => { stored = resolve; });
+  const isReadAgain = new Promise((resolve) => { readAgain = resolve; });
+  app.store.importDatabase = async (input) => {
+    const result = await importDatabase(input);
+    stored();
+    await held;
+    return result;
+  };
+  const imported = app.post("/api/database/import", { confirmation: "IMPORT", database });
+  await isStored;
+  app.store.read = async () => { reads += 1; if (reads === 2) readAgain(); return read(); };
+  const during = app.get("/api/state");
+  await Promise.race([during, isReadAgain]);
+  release();
+  assert.equal((await imported).status, 200);
+  const after = await app.get("/api/state");
+  assert.deepEqual((await during).layout, after.layout);
+  assert.equal((await during).databaseGeneration, after.databaseGeneration);
+});
