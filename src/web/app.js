@@ -452,6 +452,28 @@ async function dragEnd(event) {
   }
 }
 
+async function resetLayout() {
+  cancelDrag();
+  const epoch = state.epoch;
+  const previous = state.positions;
+  const currentIds = new Set(state.payload?.topology?.nodes.map((item) => item.id) ?? []);
+  state.positions = Object.fromEntries(Object.entries(previous).filter(([key]) =>
+    !key.startsWith(`${state.view}:`) && !currentIds.has(key),
+  ));
+  renderGraph();
+  try {
+    await runtime.saveLayout(state.positions);
+    showToast("Automatic layout restored.");
+  } catch (error) {
+    // The database was replaced in the meantime, so the previous pins do not belong to it.
+    if (epoch !== state.epoch) return;
+    // Cards that were dragged since the click keep their new pins.
+    state.positions = { ...previous, ...state.positions };
+    renderGraph();
+    showToast(`Layout was not reset: ${error.message}`, true);
+  }
+}
+
 function viewportPoint(event) {
   const svg = dom["network-graph"];
   const rect = svg.getBoundingClientRect();
@@ -1701,16 +1723,7 @@ function bindEvents() {
   dom["device-editor"].addEventListener("submit", saveDeviceOverride);
   dom["merge-device"].addEventListener("click", mergeSelectedDevice);
   dom["split-device"].addEventListener("click", splitSelectedDevice);
-  dom["reset-layout"].addEventListener("click", async () => {
-    cancelDrag();
-    const currentIds = new Set(state.payload?.topology?.nodes.map((item) => item.id) ?? []);
-    state.positions = Object.fromEntries(Object.entries(state.positions).filter(([key]) =>
-      !key.startsWith(`${state.view}:`) && !currentIds.has(key),
-    ));
-    renderGraph();
-    await runtime.saveLayout({});
-    showToast("Automatic layout restored.");
-  });
+  dom["reset-layout"].addEventListener("click", resetLayout);
   dom["export-json"].addEventListener("click", () => {
     downloadExport("json");
   });

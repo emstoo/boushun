@@ -184,6 +184,49 @@ test("[UI-10] drag, pan, wheel, button zoom, and reset keep pins and viewport se
   await expect.poll(async () => Object.keys((await (await page.request.get(`${demo.baseURL}/api/state`)).json()).layout).length).toBe(0);
 });
 
+test("[UI-10, TOP-18] resetting the layout keeps the pins of other views and reports a failed save", async ({ page }) => {
+  await openDemo(page);
+  const node = page.locator(".graph-node", { hasText: "storage.demo.test" });
+  const position = () => node.getAttribute("transform");
+  const layout = async () => (await (await page.request.get(`${demo.baseURL}/api/state`)).json()).layout;
+  const drag = () => node.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const event = (type, x, y) => new PointerEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y });
+    element.dispatchEvent(event("pointerdown", box.x + 20, box.y + 20));
+    window.dispatchEvent(event("pointermove", box.x + 80, box.y + 150));
+    window.dispatchEvent(event("pointerup", box.x + 80, box.y + 150));
+  });
+  const automatic = {};
+  const pinned = {};
+  for (const view of ["logical", "services"]) {
+    await page.locator("#map-view").selectOption(view);
+    automatic[view] = await position();
+    await drag();
+    pinned[view] = await position();
+    expect(pinned[view]).not.toBe(automatic[view]);
+    await expect.poll(async () => Object.keys(await layout())).toContain(`${view}:device:nas`);
+  }
+  const saved = await layout();
+
+  await page.route("**/api/layout", (route) => route.fulfill({ status: 500, json: { error: "disk full" } }));
+  await page.getByRole("button", { name: "Reset layout" }).click();
+  await expect(page.locator("#toast")).toHaveText("Layout was not reset: disk full");
+  await expect(node).toHaveAttribute("transform", pinned.services);
+  expect(await layout()).toEqual(saved);
+  await page.unroute("**/api/layout");
+
+  await page.getByRole("button", { name: "Reset layout" }).click();
+  await expect(page.locator("#toast")).toHaveText("Automatic layout restored.");
+  await expect(node).toHaveAttribute("transform", automatic.services);
+  expect(await layout()).toEqual({ "logical:device:nas": saved["logical:device:nas"] });
+
+  await page.reload();
+  await page.locator("#map-view").selectOption("logical");
+  await expect(node).toHaveAttribute("transform", pinned.logical);
+  await page.locator("#map-view").selectOption("services");
+  await expect(node).toHaveAttribute("transform", automatic.services);
+});
+
 test("[UI-10, TOP-17] a card under a dragged card stays until the drop and then moves clear of it", async ({ page }) => {
   await openDemo(page);
   const dragged = page.locator(".graph-node", { hasText: "storage.demo.test" });
