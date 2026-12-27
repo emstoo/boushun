@@ -99,11 +99,8 @@ async function loadState() {
   dom["load-error"].classList.add("hidden");
   setLoading(true, "Loading observations", "Reading the local evidence store.");
   try {
-    const { payload, history } = await fetchPayload();
-    if (epoch !== state.epoch) return;
-    state.history = history;
-    applyPayload(payload);
-    if (payload.activeScan) {
+    const payload = await refreshPayload(epoch);
+    if (payload?.activeScan) {
       setLoading(false);
       await resumeScan(payload.activeScan);
     }
@@ -121,16 +118,20 @@ async function loadState() {
   }
 }
 
-async function fetchPayload() {
-  let payload, history, database, layoutRevision;
-  // An answer from before a save can have the layout without it.
-  do {
-    layoutRevision = state.layoutRevision;
-    [payload, history, database] = await Promise.all([api("/api/state"), api("/api/history"), api("/api/database")]);
-  } while (layoutRevision !== state.layoutRevision);
-  payload.database = database.summary;
-  payload.maxDatabaseImportBytes = database.maxImportBytes;
-  return { payload, history };
+/** Loads and shows the current state. Returns it, or null if the page was reset in the meantime. */
+async function refreshPayload(epoch) {
+  for (;;) {
+    const { layoutRevision } = state, databaseGeneration = state.payload?.databaseGeneration;
+    const [payload, history, database] = await Promise.all([api("/api/state"), api("/api/history"), api("/api/database")]);
+    if (epoch !== state.epoch) return null;
+    // If a layout was saved or another refresh showed another database during the request, the answer can be older.
+    if (layoutRevision !== state.layoutRevision || databaseGeneration !== state.payload?.databaseGeneration) continue;
+    payload.database = database.summary;
+    payload.maxDatabaseImportBytes = database.maxImportBytes;
+    state.history = history;
+    applyPayload(payload);
+    return payload;
+  }
 }
 
 function applyPayload(payload) {
@@ -2035,10 +2036,8 @@ async function pollScan(id) {
     dom["loading-subtitle"].textContent = job.progress?.message || `${job.progress?.completed ?? 0}/${job.progress?.total ?? 0}`;
     dom["scan-progress"].value = job.progress?.percent ?? 0;
     if (job.status === "completed") {
-      const { payload, history } = await fetchPayload();
-      if (epoch !== state.epoch) return;
-      state.history = history;
-      applyPayload(payload);
+      const payload = await refreshPayload(epoch);
+      if (!payload) return;
       if (["tcp-services", "udp-services"].includes(job.input?.kind)) switchSection("ports");
       showToast(job.input?.kind === "tcp-services"
         ? "TCP service discovery completed."

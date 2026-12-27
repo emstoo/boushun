@@ -374,7 +374,7 @@ test("[UI-10, TOP-18] a refresh from before a save shows the layout of a databas
 
 test("[UI-10, TOP-18] a pin stays if it is saved while an outdated refresh shows the replaced database", async ({ page }) => {
   await openDemo(page);
-  const [storage, scanner] = [page.locator(".graph-node", { hasText: "storage.demo.test" }), page.locator(".graph-node.role-scanner")];
+  const [storage, scanner, gateway] = [page.locator(".graph-node", { hasText: "storage.demo.test" }), page.locator(".graph-node.role-scanner"), page.locator(".graph-node.role-gateway")];
   const database = await (await page.request.get(`${demo.baseURL}/api/database/export`)).json();
   const replaced = await (await page.request.get(`${demo.baseURL}/api/state`)).json();
   await page.request.post(`${demo.baseURL}/api/database/import`, { data: { confirmation: "IMPORT", database } });
@@ -387,6 +387,7 @@ test("[UI-10, TOP-18] a pin stays if it is saved while an outdated refresh shows
     await route.continue();
   });
   await dragCard(storage);
+  await dragCard(scanner);
   await expect.poll(() => isSaving).toBe(true);
   await page.route("**/api/state", (route) => route.fulfill({ json: replaced }));
   await refreshSources(page);
@@ -398,15 +399,47 @@ test("[UI-10, TOP-18] a pin stays if it is saved while an outdated refresh shows
   });
   const refreshed = refreshSources(page);
   await expect.poll(() => isRefreshing).toBe(true);
-  const saved = page.waitForResponse("**/api/layout");
   save.release();
-  await (await saved).finished();
-  // The page handles the answer in a later task.
-  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
+  // The page rejects the waiting change after it has handled the first save.
+  await expect(page.locator("#toast")).toContainText("The database changed");
   refresh.release();
   await refreshed;
+  await dragCard(gateway);
+  await expect.poll(async () => Object.keys(await savedLayout(page)).sort()).toEqual(["logical:device:nas", "logical:device:router"]);
+});
+
+test("[UI-10, TOP-18] an outdated refresh does not reject changes to the database that was loaded since", async ({ page }) => {
+  await openDemo(page);
+  const [storage, scanner] = [page.locator(".graph-node", { hasText: "storage.demo.test" }), page.locator(".graph-node.role-scanner")];
+  const database = await (await page.request.get(`${demo.baseURL}/api/database/export`)).json();
+  database.state.layout = { "logical:device:nas": { x: 700, y: 300 } };
+  const [refresh, save] = [hold(), hold()];
+  let refreshes = 0, isSaving = false;
+  await page.route("**/api/state", async (route) => {
+    const isFirst = !refreshes;
+    const response = await route.fetch();
+    refreshes += 1;
+    if (isFirst) await refresh.held;
+    await route.fulfill({ response });
+  });
+  await page.route("**/api/layout", async (route) => {
+    isSaving = true;
+    await save.held;
+    await route.continue();
+  });
+  await page.locator("#passive-scan").evaluate((element) => element.click());
+  await expect.poll(() => refreshes).toBe(1);
+  await page.request.post(`${demo.baseURL}/api/database/import`, { data: { confirmation: "IMPORT", database } });
+  await page.locator('[aria-label="Scan eth0"]').evaluate((element) => element.click());
+  await expect(storage).toHaveAttribute("transform", "translate(700 300)");
+  await dragCard(storage);
   await dragCard(scanner);
-  await expect.poll(async () => Object.keys(await savedLayout(page)).sort()).toEqual(["logical:device:nas", "logical:device:self"]);
+  await expect.poll(() => isSaving).toBe(true);
+  const pinned = await Promise.all([storage, scanner].map((card) => card.getAttribute("transform")));
+  refresh.release();
+  await expect(page.locator("#passive-scan")).toBeEnabled();
+  save.release();
+  await expect.poll(async () => Object.entries(await savedLayout(page)).map(([key, { x, y }]) => `${key} translate(${x} ${y})`).sort()).toEqual([`logical:device:nas ${pinned[0]}`, `logical:device:self ${pinned[1]}`]);
 });
 
 test("[UI-10, TOP-18] a failed reset does not bring back the pins of a later one", async ({ page }) => {
