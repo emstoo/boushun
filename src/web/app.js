@@ -446,32 +446,46 @@ async function dragEnd(event) {
   state.suppressClick = true;
   setTimeout(() => { state.suppressClick = false; }, 0);
   try {
-    await runtime.saveLayout(state.positions);
+    await saveLayout();
   } catch (error) {
     showToast(`Layout was not saved: ${error.message}`, true);
   }
 }
 
 async function resetLayout() {
+  // Without the stored pins, saving would remove those of all views.
+  if (!state.payload) return;
   cancelDrag();
-  const epoch = state.epoch;
-  const previous = state.positions;
-  const currentIds = new Set(state.payload?.topology?.nodes.map((item) => item.id) ?? []);
-  state.positions = Object.fromEntries(Object.entries(previous).filter(([key]) =>
-    !key.startsWith(`${state.view}:`) && !currentIds.has(key),
+  const shownIds = new Set(state.payload.topology.nodes.map((item) => item.id));
+  const pins = Object.fromEntries(Object.entries(state.positions).filter(([key]) =>
+    key.startsWith(`${state.view}:`) || shownIds.has(key),
   ));
-  renderGraph();
+  disableControl(dom["reset-layout"], true);
   try {
-    await runtime.saveLayout(state.positions);
+    await saveLayout(pins);
+    renderGraph();
     showToast("Automatic layout restored.");
   } catch (error) {
-    // The database was replaced in the meantime, so the previous pins do not belong to it.
-    if (epoch !== state.epoch) return;
-    // Cards that were dragged since the click keep their new pins.
-    state.positions = { ...previous, ...state.positions };
-    renderGraph();
     showToast(`Layout was not reset: ${error.message}`, true);
+  } finally {
+    disableControl(dom["reset-layout"], false);
   }
+}
+
+// Each save waits for the one before, so the database ends with the newest layout.
+let layoutSaves = Promise.resolve();
+
+/** Saves the layout without `removedPins` and then removes them from the page, except for cards that got a new position. */
+function saveLayout(removedPins = {}) {
+  const save = layoutSaves.then(async () => {
+    const remaining = () => Object.fromEntries(Object.entries(state.positions).filter(([key, { x, y }]) =>
+      removedPins[key]?.x !== x || removedPins[key]?.y !== y,
+    ));
+    await runtime.saveLayout(remaining(), state.payload.databaseGeneration);
+    state.positions = remaining();
+  });
+  layoutSaves = save.catch(() => {});
+  return save;
 }
 
 function viewportPoint(event) {

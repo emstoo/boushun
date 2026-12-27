@@ -450,6 +450,8 @@ export async function createBoushunServer(options = {}) {
 
       if (request.method === "PUT" && url.pathname === "/api/layout") {
         const body = await readJsonBody(request);
+        // A page that still shows a replaced database must not add its positions to the new one.
+        if (body.databaseGeneration !== undefined) assertGeneration(body.databaseGeneration);
         const layout = await store.saveLayout(body.positions);
         return json(response, 200, { layout });
       }

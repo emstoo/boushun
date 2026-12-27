@@ -184,47 +184,123 @@ test("[UI-10] drag, pan, wheel, button zoom, and reset keep pins and viewport se
   await expect.poll(async () => Object.keys((await (await page.request.get(`${demo.baseURL}/api/state`)).json()).layout).length).toBe(0);
 });
 
-test("[UI-10, TOP-18] resetting the layout keeps the pins of other views and reports a failed save", async ({ page }) => {
-  await openDemo(page);
-  const node = page.locator(".graph-node", { hasText: "storage.demo.test" });
-  const position = () => node.getAttribute("transform");
-  const layout = async () => (await (await page.request.get(`${demo.baseURL}/api/state`)).json()).layout;
-  const drag = () => node.evaluate((element) => {
+async function dragCard(card) {
+  await card.evaluate((element) => {
     const box = element.getBoundingClientRect();
     const event = (type, x, y) => new PointerEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y });
     element.dispatchEvent(event("pointerdown", box.x + 20, box.y + 20));
     window.dispatchEvent(event("pointermove", box.x + 80, box.y + 150));
     window.dispatchEvent(event("pointerup", box.x + 80, box.y + 150));
   });
+}
+
+const savedLayout = async (page) => (await (await page.request.get(`${demo.baseURL}/api/state`)).json()).layout;
+
+test("[UI-10, TOP-18] resetting the layout keeps the pins of other views and reports a failed save", async ({ page }) => {
+  await openDemo(page);
+  const node = page.locator(".graph-node", { hasText: "storage.demo.test" });
+  const position = () => node.getAttribute("transform");
   const automatic = {};
   const pinned = {};
   for (const view of ["logical", "services"]) {
     await page.locator("#map-view").selectOption(view);
     automatic[view] = await position();
-    await drag();
+    await dragCard(node);
     pinned[view] = await position();
     expect(pinned[view]).not.toBe(automatic[view]);
-    await expect.poll(async () => Object.keys(await layout())).toContain(`${view}:device:nas`);
+    await expect.poll(async () => Object.keys(await savedLayout(page))).toContain(`${view}:device:nas`);
   }
-  const saved = await layout();
+  const saved = await savedLayout(page);
 
   await page.route("**/api/layout", (route) => route.fulfill({ status: 500, json: { error: "disk full" } }));
   await page.getByRole("button", { name: "Reset layout" }).click();
   await expect(page.locator("#toast")).toHaveText("Layout was not reset: disk full");
   await expect(node).toHaveAttribute("transform", pinned.services);
-  expect(await layout()).toEqual(saved);
+  expect(await savedLayout(page)).toEqual(saved);
   await page.unroute("**/api/layout");
 
   await page.getByRole("button", { name: "Reset layout" }).click();
   await expect(page.locator("#toast")).toHaveText("Automatic layout restored.");
   await expect(node).toHaveAttribute("transform", automatic.services);
-  expect(await layout()).toEqual({ "logical:device:nas": saved["logical:device:nas"] });
+  expect(await savedLayout(page)).toEqual({ "logical:device:nas": saved["logical:device:nas"] });
 
   await page.reload();
   await page.locator("#map-view").selectOption("logical");
   await expect(node).toHaveAttribute("transform", pinned.logical);
   await page.locator("#map-view").selectOption("services");
   await expect(node).toHaveAttribute("transform", automatic.services);
+});
+
+test("[UI-10, TOP-13, TOP-18] resetting the layout removes pins without a view name for the shown devices only", async ({ page }) => {
+  const others = { "device:removed": { x: 10, y: 10 }, "services:device:nas": { x: 500, y: 400 } };
+  await demo.store.saveLayout({ "device:nas": { x: 700, y: 300 }, ...others });
+  await openDemo(page);
+  const node = page.locator(".graph-node", { hasText: "storage.demo.test" });
+  await expect(node).toHaveAttribute("transform", "translate(700 300)");
+  await page.getByRole("button", { name: "Reset layout" }).click();
+  await expect(node).not.toHaveAttribute("transform", "translate(700 300)");
+  expect(await savedLayout(page)).toEqual(others);
+});
+
+test("[UI-10, TOP-18] a card dropped while the layout is being reset is saved after the reset", async ({ page }) => {
+  await openDemo(page);
+  const storage = page.locator(".graph-node", { hasText: "storage.demo.test" });
+  const scanner = page.locator(".graph-node.role-scanner");
+  const button = page.getByRole("button", { name: "Reset layout" });
+  await dragCard(storage);
+  await expect.poll(async () => Object.keys(await savedLayout(page))).toEqual(["logical:device:nas"]);
+
+  for (const fails of [true, false]) {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    let requests = 0;
+    await page.route("**/api/layout", async (route) => {
+      requests += 1;
+      if (requests > 1) return route.continue();
+      await held;
+      return fails ? route.fulfill({ status: 500, json: { error: "disk full" } }) : route.continue();
+    });
+    await button.click();
+    await expect.poll(() => requests).toBe(1);
+    await expect(button).toBeDisabled();
+    await dragCard(scanner);
+    const pinned = await scanner.getAttribute("transform");
+    release();
+    await expect(button).toBeEnabled();
+    await expect.poll(async () => Object.keys(await savedLayout(page)).sort())
+      .toEqual(fails ? ["logical:device:nas", "logical:device:self"] : ["logical:device:self"]);
+    expect(requests).toBe(2);
+    await page.unroute("**/api/layout");
+
+    const shown = await Promise.all([storage, scanner].map((card) => card.getAttribute("transform")));
+    expect(shown[1]).toBe(pinned);
+    await page.reload();
+    await expect(storage).toHaveAttribute("transform", shown[0]);
+    await expect(scanner).toHaveAttribute("transform", shown[1]);
+  }
+});
+
+test("[UI-10, TOP-18] the layout of a database that the page has not loaded is not reset", async ({ page }) => {
+  const layout = { "logical:device:nas": { x: 700, y: 300 }, "services:device:nas": { x: 500, y: 400 } };
+  await demo.store.saveLayout(layout);
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await page.route("**/api/state", async (route) => { await held; await route.continue(); });
+  await page.goto(demo.baseURL);
+  await page.getByRole("button", { name: "Reset layout" }).click();
+  release();
+  const node = page.locator(".graph-node", { hasText: "storage.demo.test" });
+  await expect(node).toHaveAttribute("transform", "translate(700 300)");
+  expect(await savedLayout(page)).toEqual(layout);
+
+  // Another tab replaces the database.
+  const database = await (await page.request.get(`${demo.baseURL}/api/database/export`)).json();
+  const imported = await page.request.post(`${demo.baseURL}/api/database/import`, { data: { confirmation: "IMPORT", database } });
+  expect(imported.ok()).toBe(true);
+  await page.getByRole("button", { name: "Reset layout" }).click();
+  await expect(page.locator("#toast")).toContainText("Layout was not reset: The database changed");
+  await expect(node).toHaveAttribute("transform", "translate(700 300)");
+  expect(await savedLayout(page)).toEqual(layout);
 });
 
 test("[UI-10, TOP-17] a card under a dragged card stays until the drop and then moves clear of it", async ({ page }) => {

@@ -30,7 +30,7 @@ export function createLiveRuntime({ fetch: fetcher = globalThis.fetch } = {}) {
     kind: "live",
     capabilities: capabilities(true),
     request,
-    saveLayout: (positions) => request("/api/layout", { method: "PUT", body: { positions } }),
+    saveLayout: (positions, databaseGeneration) => request("/api/layout", { method: "PUT", body: { positions, databaseGeneration } }),
     exportTarget(kind) {
       if (kind === "database") return { href: "/api/database/export" };
       return { href: exportDefinition(kind).route };

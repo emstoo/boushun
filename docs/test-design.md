@@ -217,7 +217,7 @@ Fixtures include an unchanged STALE neighbor, REACHABLE/PERMANENT/NOARP entries,
 | TOP-15 | P2 | Zoom, pan, convert coordinates, and hit limits | Preserve the pointer center, clamp scale to 0.35–4, and restore defaults on reset |
 | TOP-16 | P1 | Load the built-in demo without external collection | Produce an internally consistent state with valid evidence references, evidence-backed physical links, a logical Internet path, and representative confidence levels in every topology view |
 | TOP-17 | P1 | Place cards automatically while other cards are pinned, and drop a card on another one | Automatic cards never overlap each other or a pinned card, and keep at least 8 pixels of space to a pinned one. Pinned cards stay where the user put them. A card without that space moves to the nearest free cell of its group when the dragged card is dropped; later groups move down only if the group needs another row |
-| TOP-18 | P1 | Reset the layout of one view while other views have pins, also with a failing save | Only the pins of the shown view are removed, on the page and in the database. If the save fails, the page shows an error and the pins again |
+| TOP-18 | P1 | Reset the layout of one view while other views have pins, also with a failing save, a card that is dropped during the save, a page that has not loaded, and a database that another tab replaced | Only the pins of the shown view are removed, and pins without a view name for its devices. The page changes only after the save, so that it always matches the database; a failed or rejected save shows an error |
 
 #### MAC-centered device timeline
 

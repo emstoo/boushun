@@ -22,6 +22,8 @@ test("live runtime preserves JSON requests, errors, layout persistence and expor
   assert.deepEqual(await runtime.saveLayout({ node: { x: 1, y: 2 } }), { saved: true });
   assert.equal(calls[2].route, "/api/layout");
   assert.equal(calls[2].options.body, '{"positions":{"node":{"x":1,"y":2}}}');
+  await runtime.saveLayout({}, 3);
+  assert.equal(calls[3].options.body, '{"positions":{},"databaseGeneration":3}');
   for (const [kind, { route }] of Object.entries(EXPORTS)) assert.deepEqual(runtime.exportTarget(kind), { href: route });
   assert.deepEqual(runtime.exportTarget("database"), { href: "/api/database/export" });
   const failed = createLiveRuntime({ fetch: async () => Response.json({ error: "Denied" }, { status: 403 }) });
