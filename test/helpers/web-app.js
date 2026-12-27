@@ -45,10 +45,11 @@ export async function startApp(t) {
       "/api/mac-timelines", "/api/export", "/api/export/inventory.csv", "/api/export/ports.csv",
     ].map(get))).slice(0, 4).map((body) => JSON.parse(body));
     payload.database = database.summary;
+    app.state.history = history;
     for (const view of VIEWS) {
       app.state.view = view;
       app.state.selected = null;
-      app.applyPayload({ payload, history, request: app.state.shownRequest, layoutRevision: app.state.layoutRevision });
+      app.applyPayload(payload);
       const topology = payload.topologies[view];
       for (const node of [...topology.nodes, ...topology.unplacedNodes]) app.openDetail(node, "node");
       for (const link of topology.links) app.openDetail(link, "link");

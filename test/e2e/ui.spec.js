@@ -372,29 +372,41 @@ test("[UI-10, TOP-18] a refresh from before a save shows the layout of a databas
   await expect.poll(async () => Object.keys(await savedLayout(page)).sort()).toEqual(["logical:device:nas", "logical:device:self"]);
 });
 
-test("[UI-10, TOP-18] an outdated refresh does not replace the state of a later one", async ({ page }) => {
+test("[UI-10, TOP-18] a pin stays if it is saved while an outdated refresh shows the replaced database", async ({ page }) => {
   await openDemo(page);
-  const node = page.locator(".graph-node", { hasText: "storage.demo.test" });
+  const [storage, scanner] = [page.locator(".graph-node", { hasText: "storage.demo.test" }), page.locator(".graph-node.role-scanner")];
   const database = await (await page.request.get(`${demo.baseURL}/api/database/export`)).json();
-  database.state.layout = { "logical:device:nas": { x: 700, y: 300 } };
-  const { held, release } = hold();
-  let requests = 0;
+  const replaced = await (await page.request.get(`${demo.baseURL}/api/state`)).json();
+  await page.request.post(`${demo.baseURL}/api/database/import`, { data: { confirmation: "IMPORT", database } });
+  await refreshSources(page);
+  const [save, refresh] = [hold(), hold()];
+  let isSaving = false, isRefreshing = false;
+  await page.route("**/api/layout", async (route) => {
+    isSaving = true;
+    await save.held;
+    await route.continue();
+  });
+  await dragCard(storage);
+  await expect.poll(() => isSaving).toBe(true);
+  await page.route("**/api/state", (route) => route.fulfill({ json: replaced }));
+  await refreshSources(page);
   await page.route("**/api/state", async (route) => {
-    requests += 1;
-    const isFirst = requests === 1;
     const response = await route.fetch();
-    if (isFirst) await held;
+    isRefreshing = true;
+    await refresh.held;
     await route.fulfill({ response });
   });
-  await page.locator("#passive-scan").evaluate((element) => element.click());
-  await expect.poll(() => requests).toBe(1);
-  await page.request.post(`${demo.baseURL}/api/database/import`, { data: { confirmation: "IMPORT", database } });
-  await page.locator('[aria-label="Scan eth0"]').evaluate((element) => element.click());
-  await expect(node).toHaveAttribute("transform", "translate(700 300)");
-  release();
-  await expect(page.locator("#passive-scan")).toBeEnabled();
-  await expect(node).toHaveAttribute("transform", "translate(700 300)");
-  expect(requests).toBe(2);
+  const refreshed = refreshSources(page);
+  await expect.poll(() => isRefreshing).toBe(true);
+  const saved = page.waitForResponse("**/api/layout");
+  save.release();
+  await (await saved).finished();
+  // The page handles the answer in a later task.
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
+  refresh.release();
+  await refreshed;
+  await dragCard(scanner);
+  await expect.poll(async () => Object.keys(await savedLayout(page)).sort()).toEqual(["logical:device:nas", "logical:device:self"]);
 });
 
 test("[UI-10, TOP-18] a failed reset does not bring back the pins of a later one", async ({ page }) => {
