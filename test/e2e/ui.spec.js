@@ -348,6 +348,30 @@ for (const fails of [false, true]) test(`[UI-10, TOP-18] an outdated refresh dur
   await expect(storage).toHaveAttribute("transform", pinned[0]);
 });
 
+test("[UI-10, TOP-18] a refresh from before a save shows the layout of a database that was imported since", async ({ page }) => {
+  await openDemo(page);
+  const [storage, scanner] = [page.locator(".graph-node", { hasText: "storage.demo.test" }), page.locator(".graph-node.role-scanner")];
+  const database = await (await page.request.get(`${demo.baseURL}/api/database/export`)).json();
+  database.state.layout = { "logical:device:nas": { x: 700, y: 300 } };
+  const { held, release } = hold();
+  let requests = 0;
+  await page.route("**/api/state", async (route) => {
+    requests += 1;
+    await held;
+    await route.continue();
+  });
+  const refreshed = refreshSources(page);
+  await expect.poll(() => requests).toBe(1);
+  await dragCard(scanner);
+  await expect.poll(async () => Object.keys(await savedLayout(page))).toEqual(["logical:device:self"]);
+  await page.request.post(`${demo.baseURL}/api/database/import`, { data: { confirmation: "IMPORT", database } });
+  release();
+  await refreshed;
+  await expect(storage).toHaveAttribute("transform", "translate(700 300)");
+  await dragCard(scanner);
+  await expect.poll(async () => Object.keys(await savedLayout(page)).sort()).toEqual(["logical:device:nas", "logical:device:self"]);
+});
+
 test("[UI-10, TOP-18] an outdated refresh does not replace the state of a later one", async ({ page }) => {
   await openDemo(page);
   const node = page.locator(".graph-node", { hasText: "storage.demo.test" });
