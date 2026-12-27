@@ -112,3 +112,33 @@ test("[LOC-01] local configuration is a supported explicit job", async (t) => {
   await waitForCompletedScan(`${app.base}/api/scans/${job.id}`);
   assert.deepEqual(calls, ["local"]);
 });
+
+test("[API-03, TOP-18] a layout for a replaced database is rejected", async (t) => {
+  const app = await serve(t, { dataDirectory: await mkdtemp(path.join(os.tmpdir(), "boushun-layout-")), collector: async () => collectDemo() });
+  const put = async (body) => (await fetch(`${app.base}/api/layout`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).status;
+  const { databaseGeneration } = await app.get("/api/state");
+  const positions = { "logical:device:self": { x: 10, y: 10 } };
+  assert.equal(await put({ positions, databaseGeneration }), 200);
+  assert.equal((await app.post("/api/database/reset", { confirmation: "RESET" })).status, 200);
+  assert.equal(await put({ positions, databaseGeneration }), 409);
+  assert.deepEqual((await app.store.read()).layout, {});
+  assert.equal(await put({ positions, databaseGeneration: (await app.get("/api/state")).databaseGeneration }), 200);
+  assert.equal(await put({ positions: {} }), 200);
+});
+
+test("[API-01, TOP-18] a state that is read during an import matches its database generation", async (t) => {
+  const app = await serve(t, { dataDirectory: await mkdtemp(path.join(os.tmpdir(), "boushun-generation-")), collector: async () => collectDemo() });
+  const database = await app.store.exportDatabase();
+  database.state.layout = { "logical:device:self": { x: 10, y: 10 } };
+  const read = app.store.read.bind(app.store);
+  app.store.read = async () => {
+    app.store.read = read;
+    const outdated = await read();
+    assert.equal((await app.post("/api/database/import", { confirmation: "IMPORT", database })).status, 200);
+    return outdated;
+  };
+  const during = await app.get("/api/state");
+  const after = await app.get("/api/state");
+  assert.equal(during.databaseGeneration, after.databaseGeneration);
+  assert.deepEqual(during.layout, after.layout);
+});

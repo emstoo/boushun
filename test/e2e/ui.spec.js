@@ -194,6 +194,15 @@ async function dragCard(card) {
   });
 }
 
+async function refreshSources(page) {
+  await expect(page.locator("#passive-scan")).toBeEnabled();
+  // The refresh draws a new graph, so the marked one disappears when the new state is applied.
+  await page.locator(".graph-camera").evaluate((element) => element.setAttribute("data-outdated", ""));
+  await page.locator("#passive-scan").evaluate((element) => element.click());
+  await expect(page.locator(".graph-camera[data-outdated]")).toHaveCount(0);
+  await expect(page.locator("#loading-overlay")).toBeHidden();
+}
+
 const savedLayout = async (page) => (await (await page.request.get(`${demo.baseURL}/api/state`)).json()).layout;
 
 test("[UI-10, TOP-18] resetting the layout keeps the pins of other views and reports a failed save", async ({ page }) => {
@@ -262,11 +271,9 @@ test("[UI-10, TOP-18] a card dropped while the layout is being reset is saved af
     });
     await button.click();
     await expect.poll(() => requests).toBe(1);
-    await expect(button).toBeDisabled();
     await dragCard(scanner);
     const pinned = await scanner.getAttribute("transform");
     release();
-    await expect(button).toBeEnabled();
     await expect.poll(async () => Object.keys(await savedLayout(page)).sort())
       .toEqual(fails ? ["logical:device:nas", "logical:device:self"] : ["logical:device:self"]);
     expect(requests).toBe(2);
@@ -278,6 +285,83 @@ test("[UI-10, TOP-18] a card dropped while the layout is being reset is saved af
     await expect(storage).toHaveAttribute("transform", shown[0]);
     await expect(scanner).toHaveAttribute("transform", shown[1]);
   }
+});
+
+test("[UI-10, TOP-18] a card dropped while another one is being saved survives a refresh in between", async ({ page }) => {
+  await openDemo(page);
+  const scanner = page.locator(".graph-node.role-scanner");
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let requests = 0;
+  await page.route("**/api/layout", async (route) => {
+    requests += 1;
+    if (requests === 1) await held;
+    await route.continue();
+  });
+  await dragCard(page.locator(".graph-node", { hasText: "storage.demo.test" }));
+  await dragCard(scanner);
+  await refreshSources(page);
+  release();
+  await expect.poll(async () => Object.keys(await savedLayout(page)).sort()).toEqual(["logical:device:nas", "logical:device:self"]);
+});
+
+test("[UI-10, TOP-18] a failed reset does not bring back the pins of a later one", async ({ page }) => {
+  await demo.store.saveLayout({ "logical:device:nas": { x: 700, y: 300 }, "services:device:nas": { x: 500, y: 400 } });
+  await openDemo(page);
+  const node = page.locator(".graph-node", { hasText: "storage.demo.test" });
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let requests = 0;
+  await page.route("**/api/layout", async (route) => {
+    requests += 1;
+    if (requests > 1) return route.continue();
+    await held;
+    return route.fulfill({ status: 500, json: { error: "disk full" } });
+  });
+  await page.getByRole("button", { name: "Reset layout" }).click();
+  await page.locator("#map-view").selectOption("services");
+  await expect(node).toHaveAttribute("transform", "translate(500 400)");
+  await page.getByRole("button", { name: "Reset layout" }).click();
+  release();
+  await expect.poll(async () => Object.keys(await savedLayout(page))).toEqual(["logical:device:nas"]);
+  await expect(node).not.toHaveAttribute("transform", "translate(500 400)");
+  await page.locator("#map-view").selectOption("logical");
+  await expect(node).toHaveAttribute("transform", "translate(700 300)");
+});
+
+test("[UI-10, TOP-18] the answer to a reset does not change a database that was imported since then", async ({ page }) => {
+  const layout = { "logical:device:nas": { x: 700, y: 300 } };
+  await demo.store.saveLayout(layout);
+  await openDemo(page);
+  const node = page.locator(".graph-node", { hasText: "storage.demo.test" });
+  const database = await (await page.request.get(`${demo.baseURL}/api/database/export`)).json();
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await page.route("**/api/layout", async (route) => {
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  await page.getByRole("button", { name: "Reset layout" }).click();
+  await expect.poll(() => savedLayout(page)).toEqual({});
+  await page.request.post(`${demo.baseURL}/api/database/import`, { data: { confirmation: "IMPORT", database } });
+  await refreshSources(page);
+  release();
+  await expect(node).toHaveAttribute("transform", "translate(700 300)");
+  expect(await savedLayout(page)).toEqual(layout);
+});
+
+test("[UI-10, TOP-18] the layout can be changed on a page that was opened during a scan", async ({ page }) => {
+  const job = { id: "scan:running", status: "running", profile: "standard", progress: { completed: 1, total: 2 } };
+  await page.route("**/api/scans/*", (route) => route.fulfill({ json: { job } }));
+  await page.route("**/api/state", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), scanning: true, activeScan: job } });
+  });
+  await openDemo(page);
+  await expect(page.locator("#scan-status")).toBeVisible();
+  await dragCard(page.locator(".graph-node", { hasText: "storage.demo.test" }));
+  await expect.poll(async () => Object.keys(await savedLayout(page))).toEqual(["logical:device:nas"]);
 });
 
 test("[UI-10, TOP-18] the layout of a database that the page has not loaded is not reset", async ({ page }) => {
@@ -338,14 +422,6 @@ test("[UI-10, TOP-13] a refresh during a drag keeps the drop position, and a cli
   const send = (type, x, y, pointerId = 0) => page.evaluate(([name, clientX, clientY, id]) =>
     window.dispatchEvent(new PointerEvent(name, { bubbles: true, button: 0, clientX, clientY, pointerId: id })), [type, x, y, pointerId]);
   const layout = async () => (await (await page.request.get(`${demo.baseURL}/api/state`)).json()).layout;
-  const refresh = async () => {
-    await expect(page.locator("#passive-scan")).toBeEnabled();
-    // The refresh draws a new graph, so the marked one disappears when the new state is applied.
-    await page.locator(".graph-camera").evaluate((element) => element.setAttribute("data-outdated", ""));
-    await page.locator("#passive-scan").evaluate((element) => element.click());
-    await expect(page.locator(".graph-camera[data-outdated]")).toHaveCount(0);
-    await expect(page.locator("#loading-overlay")).toBeHidden();
-  };
   const before = await node.getAttribute("transform");
   const box = await node.locator(".node-card").boundingBox();
 
@@ -360,18 +436,18 @@ test("[UI-10, TOP-13] a refresh during a drag keeps the drop position, and a cli
     await route.fulfill({ response, json: { ...await response.json(), layout: { "logical:device:self": { x: 5, y: 900 } } } });
   });
   await node.dispatchEvent("pointerdown", { button: 0, clientX: box.x + 20, clientY: box.y + 20 });
-  await refresh();
+  await refreshSources(page);
   await expect(page.locator(".graph-node.role-scanner")).toHaveAttribute("transform", "translate(5 900)");
   await send("pointerup", box.x + 20, box.y + 20);
   await page.unroute("**/api/state");
-  await refresh();
+  await refreshSources(page);
   await expect(node).toHaveAttribute("transform", before);
 
   await node.dispatchEvent("pointerdown", { button: 0, clientX: box.x + 20, clientY: box.y + 20 });
   await send("pointermove", box.x + 60, box.y + 160);
   const dragged = await node.getAttribute("transform");
   expect(dragged).not.toBe(before);
-  await refresh();
+  await refreshSources(page);
   await expect(node).toHaveAttribute("transform", dragged);
   await send("pointerup", box.x + 60, box.y + 160);
   await expect(node).toHaveAttribute("transform", dragged);
@@ -379,6 +455,7 @@ test("[UI-10, TOP-13] a refresh during a drag keeps the drop position, and a cli
   await expect.poll(layout).toEqual({ "logical:device:nas": { x, y } });
   await page.getByRole("button", { name: "Reset layout" }).click();
   await expect.poll(layout).toEqual({});
+  await expect(node).toHaveAttribute("transform", before);
 
   // A second finger on another card changes nothing.
   await node.dispatchEvent("pointerdown", { button: 0, clientX: box.x + 20, clientY: box.y + 20 });
@@ -393,6 +470,7 @@ test("[UI-10, TOP-13] a refresh during a drag keeps the drop position, and a cli
   await expect.poll(layout).toEqual({ "logical:device:nas": { x, y } });
   await page.getByRole("button", { name: "Reset layout" }).click();
   await expect.poll(layout).toEqual({});
+  await expect(node).toHaveAttribute("transform", before);
 
   for (const interrupt of [
     () => send("pointercancel", box.x + 60, box.y + 160),

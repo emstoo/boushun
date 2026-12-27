@@ -20,6 +20,10 @@ const NODE_TEXT_MAX_WIDTH = 153;
 
 const state = {
   payload: null,
+  // The layout in the database, the changes that are not saved yet, and both together.
+  savedPositions: {},
+  layoutChanges: [],
+  layoutSaves: Promise.resolve(),
   positions: {},
   selected: null,
   search: "",
@@ -120,7 +124,8 @@ async function loadState() {
 
 function applyPayload(payload) {
   state.payload = payload;
-  state.positions = { ...(payload.layout ?? {}) };
+  state.savedPositions = payload.layout ?? {};
+  updatePositions();
   state.macTimelineIndex = null;
   state.macTimeline = null;
   state.macTimelineError = null;
@@ -439,14 +444,14 @@ function dragInterrupted(event) {
 async function dragEnd(event) {
   if (event.pointerId !== state.drag.pointerId) return;
   const { id, moved, positions } = state.drag;
-  // A refresh during the drag replaces state.positions, so the pin is set at the end.
-  if (moved) state.positions[`${state.view}:${id}`] = positions[id];
+  const pin = { [`${state.view}:${id}`]: positions[id] };
+  const save = moved ? saveLayout((saved) => ({ ...saved, ...pin })) : null;
   cancelDrag();
-  if (!moved) return;
+  if (!save) return;
   state.suppressClick = true;
   setTimeout(() => { state.suppressClick = false; }, 0);
   try {
-    await saveLayout();
+    await save;
   } catch (error) {
     showToast(`Layout was not saved: ${error.message}`, true);
   }
@@ -456,36 +461,47 @@ async function resetLayout() {
   // Without the stored pins, saving would remove those of all views.
   if (!state.payload) return;
   cancelDrag();
+  const view = `${state.view}:`;
   const shownIds = new Set(state.payload.topology.nodes.map((item) => item.id));
-  const pins = Object.fromEntries(Object.entries(state.positions).filter(([key]) =>
-    key.startsWith(`${state.view}:`) || shownIds.has(key),
-  ));
-  disableControl(dom["reset-layout"], true);
+  const save = saveLayout((saved) => Object.fromEntries(Object.entries(saved).filter(([key]) =>
+    !key.startsWith(view) && !shownIds.has(key),
+  )));
+  renderGraph();
   try {
-    await saveLayout(pins);
-    renderGraph();
+    await save;
     showToast("Automatic layout restored.");
   } catch (error) {
     showToast(`Layout was not reset: ${error.message}`, true);
-  } finally {
-    disableControl(dom["reset-layout"], false);
   }
 }
 
-// Each save waits for the one before, so the database ends with the newest layout.
-let layoutSaves = Promise.resolve();
-
-/** Saves the layout without `removedPins` and then removes them from the page, except for cards that got a new position. */
-function saveLayout(removedPins = {}) {
-  const save = layoutSaves.then(async () => {
-    const remaining = () => Object.fromEntries(Object.entries(state.positions).filter(([key, { x, y }]) =>
-      removedPins[key]?.x !== x || removedPins[key]?.y !== y,
-    ));
-    await runtime.saveLayout(remaining(), state.payload.databaseGeneration);
-    state.positions = remaining();
+/**
+ * Shows the layout after `change` and saves it after all earlier changes. If
+ * that fails, the page shows the layout without the change again.
+ */
+function saveLayout(change) {
+  const { databaseGeneration } = state.payload;
+  state.layoutChanges.push(change);
+  updatePositions();
+  const save = state.layoutSaves.then(async () => {
+    try {
+      await runtime.saveLayout(change(state.savedPositions), databaseGeneration);
+      // The page can have loaded another database in the meantime.
+      if (state.payload.databaseGeneration === databaseGeneration) state.savedPositions = change(state.savedPositions);
+    } finally {
+      state.layoutChanges.shift();
+      const shown = JSON.stringify(state.positions);
+      updatePositions();
+      // Drawing the map replaces the cards, which would swallow a click at that moment.
+      if (JSON.stringify(state.positions) !== shown) renderGraph();
+    }
   });
-  layoutSaves = save.catch(() => {});
+  state.layoutSaves = save.catch(() => {});
   return save;
+}
+
+function updatePositions() {
+  state.positions = state.layoutChanges.reduce((positions, change) => change(positions), state.savedPositions);
 }
 
 function viewportPoint(event) {
