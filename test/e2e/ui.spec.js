@@ -198,8 +198,11 @@ test("[UI-10, TOP-17] a card under a dragged card stays until the drop and then 
   await dragged.dispatchEvent("pointerdown", { button: 0, clientX: start.x + 20, clientY: start.y + 20 });
   await send("pointermove", target.x + 30, target.y + 25);
   await expect(covered).toHaveAttribute("transform", before);
+  const dropped = await dragged.getAttribute("transform");
   await send("pointerup", target.x + 30, target.y + 25);
   await expect(covered).not.toHaveAttribute("transform", before);
+  await expect(dragged).toHaveAttribute("transform", dropped);
+  await expect(page.locator("#detail-drawer")).toBeHidden();
   const overlapping = await page.locator(".graph-node").evaluateAll((elements) => {
     const boxes = elements.map((element) => element.querySelector(".node-card").getBoundingClientRect());
     return boxes.flatMap((a, index) => boxes.slice(index + 1)
@@ -208,6 +211,71 @@ test("[UI-10, TOP-17] a card under a dragged card stays until the drop and then 
   expect(overlapping).toBe(0);
   await page.getByRole("button", { name: "Reset layout" }).click();
   await expect(covered).toHaveAttribute("transform", before);
+});
+
+test("[UI-10, TOP-13] a refresh during a drag keeps the drop position, and a click or a view change pins nothing", async ({ page }) => {
+  await openDemo(page);
+  const node = page.locator(".graph-node", { hasText: "storage.demo.test" });
+  const send = (type, x, y) => page.evaluate(([name, clientX, clientY]) =>
+    window.dispatchEvent(new PointerEvent(name, { bubbles: true, button: 0, clientX, clientY })), [type, x, y]);
+  const layout = async () => (await (await page.request.get(`${demo.baseURL}/api/state`)).json()).layout;
+  const refresh = async () => {
+    const loaded = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/state");
+    await page.evaluate(() => document.querySelector("#passive-scan").click());
+    await loaded;
+    await expect(page.locator("#loading-overlay")).toBeHidden();
+  };
+  const before = await node.getAttribute("transform");
+  const box = await node.locator(".node-card").boundingBox();
+
+  await node.dispatchEvent("pointerdown", { button: 0, clientX: box.x + 20, clientY: box.y + 20 });
+  await send("pointermove", box.x + 21, box.y + 21);
+  await send("pointerup", box.x + 21, box.y + 21);
+  await expect(node).toHaveAttribute("transform", before);
+  expect(await layout()).toEqual({});
+
+  await page.route("**/api/state", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), layout: { "logical:device:self": { x: 5, y: 900 } } } });
+  });
+  await node.dispatchEvent("pointerdown", { button: 0, clientX: box.x + 20, clientY: box.y + 20 });
+  await refresh();
+  await expect(page.locator(".graph-node.role-scanner")).toHaveAttribute("transform", "translate(5 900)");
+  await send("pointerup", box.x + 20, box.y + 20);
+  await page.unroute("**/api/state");
+  await refresh();
+  await expect(node).toHaveAttribute("transform", before);
+
+  await node.dispatchEvent("pointerdown", { button: 0, clientX: box.x + 20, clientY: box.y + 20 });
+  await send("pointermove", box.x + 60, box.y + 160);
+  const dragged = await node.getAttribute("transform");
+  expect(dragged).not.toBe(before);
+  await refresh();
+  await expect(node).toHaveAttribute("transform", dragged);
+  await send("pointerup", box.x + 60, box.y + 160);
+  await expect(node).toHaveAttribute("transform", dragged);
+  await expect.poll(async () => Object.keys(await layout())).toEqual(["logical:device:nas"]);
+  await page.getByRole("button", { name: "Reset layout" }).click();
+  await expect.poll(layout).toEqual({});
+
+  await page.locator("#map-view").selectOption("physical");
+  const physical = await node.getAttribute("transform");
+  await page.locator("#map-view").selectOption("logical");
+  await node.dispatchEvent("pointerdown", { button: 0, clientX: box.x + 20, clientY: box.y + 20 });
+  await send("pointermove", box.x + 60, box.y + 160);
+  await page.locator("#map-view").selectOption("physical");
+  await expect(node).toHaveAttribute("transform", physical);
+  await send("pointerup", box.x + 60, box.y + 160);
+  await expect(node).toHaveAttribute("transform", physical);
+  await page.locator("#map-view").selectOption("logical");
+  await node.dispatchEvent("pointerdown", { button: 0, clientX: box.x + 20, clientY: box.y + 20 });
+  await send("pointermove", box.x + 60, box.y + 160);
+  await page.locator('.nav-item[data-section="ports"]').evaluate((element) => element.click());
+  await send("pointermove", box.x + 80, box.y + 180);
+  await send("pointerup", box.x + 80, box.y + 180);
+  await page.locator('.nav-item[data-section="map"]').click();
+  await expect(node).toHaveAttribute("transform", before);
+  expect(await layout()).toEqual({});
 });
 
 test("[UI-05, UI-06, UI-07] service results and bounded custom-port previews stay distinct", async ({ page }) => {

@@ -269,7 +269,11 @@ function renderGraph() {
 
   const positions = computeTopologyLayout(nodes, links, state.view, state.positions, { nodeWidth: NODE_WIDTH, nodeHeight: NODE_HEIGHT });
   // Cards move away from a dragged card when it is dropped, not while it passes over them.
-  if (state.drag) for (const { id } of nodes) if (Object.hasOwn(state.drag.positions, id)) positions[id] = state.drag.positions[id];
+  if (state.drag?.moved) {
+    for (const { id } of nodes) if (Object.hasOwn(state.drag.positions, id)) positions[id] = state.drag.positions[id];
+  } else if (state.drag) {
+    state.drag.positions = positions;
+  }
   const bounds = graphBounds(nodes, positions);
   svg.setAttribute("viewBox", `0 0 ${bounds.width} ${bounds.height}`);
   svg.replaceChildren();
@@ -395,33 +399,41 @@ function startDrag(event, id, positions) {
     moved: false,
   };
   window.addEventListener("pointermove", dragMove);
-  window.addEventListener("pointerup", dragEnd, { once: true });
+  window.addEventListener("pointerup", dragEnd);
+  window.addEventListener("pointercancel", cancelDrag);
 }
 
 function dragMove(event) {
   if (!state.drag) return;
   const point = worldGraphPoint(event);
-  if (Math.hypot(point.x - state.drag.startX, point.y - state.drag.startY) > 3) {
-    state.drag.moved = true;
-  }
-  const position = {
+  // A click with a slightly moving pointer must not pin the card.
+  if (!state.drag.moved && Math.hypot(point.x - state.drag.startX, point.y - state.drag.startY) <= 3) return;
+  state.drag.moved = true;
+  state.drag.positions[state.drag.id] = {
     x: Math.max(5, Math.round(point.x - state.drag.offsetX)),
     y: Math.max(5, Math.round(point.y - state.drag.offsetY)),
   };
-  state.positions[`${state.view}:${state.drag.id}`] = position;
-  state.drag.positions[state.drag.id] = position;
   renderGraph();
 }
 
-async function dragEnd() {
+/** Ends a drag without a new pin, for example because the view changes. */
+function cancelDrag() {
   window.removeEventListener("pointermove", dragMove);
-  if (!state.drag) return;
-  state.suppressClick = state.drag.moved;
+  window.removeEventListener("pointerup", dragEnd);
+  window.removeEventListener("pointercancel", cancelDrag);
+  const moved = state.drag?.moved;
   state.drag = null;
-  if (state.suppressClick) {
-    renderGraph();
-    setTimeout(() => { state.suppressClick = false; }, 0);
-  }
+  if (moved) renderGraph();
+}
+
+async function dragEnd() {
+  const { id, moved, positions } = state.drag;
+  // A refresh during the drag replaces state.positions, so the pin is set at the end.
+  if (moved) state.positions[`${state.view}:${id}`] = positions[id];
+  cancelDrag();
+  if (!moved) return;
+  state.suppressClick = true;
+  setTimeout(() => { state.suppressClick = false; }, 0);
   try {
     await runtime.saveLayout(state.positions);
   } catch (error) {
@@ -1529,6 +1541,7 @@ function bindEvents() {
     renderGraph();
   });
   dom["map-view"].addEventListener("change", (event) => {
+    cancelDrag();
     state.view = event.target.value;
     state.layer = "all";
     dom["layer-filter"].value = "all";
@@ -1678,6 +1691,7 @@ function bindEvents() {
   dom["merge-device"].addEventListener("click", mergeSelectedDevice);
   dom["split-device"].addEventListener("click", splitSelectedDevice);
   dom["reset-layout"].addEventListener("click", async () => {
+    cancelDrag();
     const currentIds = new Set(state.payload?.topology?.nodes.map((item) => item.id) ?? []);
     state.positions = Object.fromEntries(Object.entries(state.positions).filter(([key]) =>
       !key.startsWith(`${state.view}:`) && !currentIds.has(key),
@@ -2057,6 +2071,8 @@ async function applyRecommendedSplit() {
 }
 
 function switchSection(section) {
+  // The size of a hidden map is zero, so pointer positions cannot be converted any more.
+  cancelDrag();
   document.querySelectorAll(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.section === section));
   dom["map-section"].classList.toggle("hidden", section !== "map");
   dom["ports-section"].classList.toggle("hidden", section !== "ports");
