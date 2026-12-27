@@ -602,6 +602,14 @@ test("[INV-04, EXT-06, EXT-14] two records of a scan that exports now show as on
   }
 });
 
+test("[INV-04] a device does not get the id of another one in the same scan", () => {
+  const first = device("same", 20, 20), second = { ...device("same-2", null, 21), name: "Second" };
+  for (const devices of [[first, second], [second, first]]) {
+    const state = composeCurrentSnapshot([snapshot("1", "deep", { devices: devices.map((item) => item === second ? { ...item, id: "device:mac:02:00:00:00:00:20-2" } : { ...item, id: "device:mac:02:00:00:00:00:20" }) }), snapshot("2", "passive", { devices: [{ ...device("other", 99, 99), id: "device:mac:02:00:00:00:00:20" }] })]);
+    assert.deepEqual(state.devices.map(({ id, mac, name }) => [id.slice(28), mac ?? null, name ?? null]).sort(), [["", "02:00:00:00:00:99", null], ["-2", null, "Second"], ["-3", "02:00:00:00:00:20", null]]);
+  }
+});
+
 test("[INV-04, EXT-06, EXT-14] a hardware address that a scan gave an exported device does not connect one that was separate before", () => {
   const evidence = [{ id: "evidence:a", type: "controller-export", source: "/a.json" }];
   const x = { ...device("x", null, 20), source: "controller-export", evidenceIds: ["evidence:a"] };
