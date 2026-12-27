@@ -260,8 +260,10 @@ function groupByDevice(inputs, fileOf, localsOf) {
     // A device can have one address of each kind.
     const hasOne = (addresses) => new Set(addresses.filter(Boolean)).size <= 1;
     const hasOneOfEach = hasOne([...records, ...locals].map(({ mac }) => normalizeMac(mac))) && hasOne(records.map(({ mac }) => normalizeEui64(mac)));
-    // An exported MAC address shows that the local device with it and the ones without any that have its IP addresses are one device.
-    const isMatched = (local) => records.some((input) => normalizeMac(input.mac) && (local.mac ? haveSameMac(local, input) : sharesAddress(local, input)));
+    // An exported hardware address shows that the local device with it and the ones without any that have its IP addresses
+    // are one device. A record that shares an IP address with it adds its own ones.
+    const hasHardware = (input, local) => normalizeMac(input.mac) || normalizeEui64(input.mac) && !hasMac(local, inputs);
+    const isMatched = (local) => records.some((input) => records.some((known) => hasHardware(known, local) && (known === input || sharesAddress(known, input))) && (local.mac ? haveSameMac(local, input) : sharesAddress(local, input)));
     return hasOneOfEach && locals.filter((local) => !isMatched(local)).length + (locals.some(isMatched) ? 1 : 0) <= 1;
   };
   // Local collection can show that records with one id and EUI-64 address are several devices.
@@ -334,6 +336,11 @@ function localsByAddress(localDevices, input, exportedDevices) {
     && !exportedDevices.some((other) => sharesAddress(device, other) && isOther(other)));
 }
 
+/** Returns whether a local device has a MAC address or an exported one can give it one, whatever their order is. */
+function hasMac(device, exportedDevices) {
+  return Boolean(device.mac) || exportedDevices.some((other) => normalizeMac(other.mac) && sharesAddress(device, other));
+}
+
 /**
  * Returns the local device that has one of the addresses, and whether the export
  * identifies it. Otherwise it is the first one in the order of the export, and
@@ -342,10 +349,10 @@ function localsByAddress(localDevices, input, exportedDevices) {
 function matchByAddress(localDevices, input, exportedDevices) {
   const matches = localsByAddress(localDevices, input, exportedDevices);
   const named = matches.find((device) => device.id === input.id);
-  // These have no MAC address if the export has one, which then shows that all of them are the same device. Their order in
-  // the neighbor cache does not matter. As for deviceByAddress(), the export has to list all their addresses.
+  // If none of these has a MAC address, a hardware address of the export shows that all of them are the same device. Their
+  // order in the neighbor cache does not matter. As for deviceByAddress(), the export has to list all their addresses.
   const isListed = (device) => device.addresses.every((address) => address.includes(":") || input.addresses.includes(address));
-  const known = named ?? (normalizeMac(input.mac) && matches.every(isListed) ? matches.toSorted((left, right) => left.id.localeCompare(right.id))[0] : null);
+  const known = named ?? ((normalizeMac(input.mac) || input.eui64 && !matches.some((device) => hasMac(device, exportedDevices))) && matches.every(isListed) ? matches.toSorted((left, right) => left.id.localeCompare(right.id))[0] : null);
   if (known) return { device: known, identified: true };
   const device = input.addresses?.map((address) => matches.findLast((item) => item.addresses.includes(address))).find(Boolean);
   return { device, identified: Boolean(device) && deviceByAddress(localDevices, input) === device };

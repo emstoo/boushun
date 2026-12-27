@@ -209,6 +209,10 @@ function composeLinks({ history, facts, deep, devices, currentIds, unconfirmed, 
   for (const { id } of devices) respondingIds.delete(id);
   const idByMac = new Map(devices.filter((device) => origins.get(device).ownMac).toReversed().map((device) => [origins.get(device).ownMac, device.id]));
   const devicesByEui64 = Map.groupBy(devices.filter((device) => device.eui64), (device) => device.eui64);
+  // The newest scan decides, but its export can lack the address.
+  for (const [eui64, found] of Map.groupBy(devices.filter((device) => origins.get(device).ownEui64), (device) => origins.get(device).ownEui64)) {
+    if (!devicesByEui64.has(eui64)) devicesByEui64.set(eui64, found);
+  }
   // The last scan that found a MAC address for an EUI-64 address decides. It is not certain if the scan found several.
   const macsByEui64 = new Map(searched.flatMap((snapshot) => [...Map.groupBy((snapshot.devices ?? []).filter((device) => device.eui64 && normalizeMac(device.mac)), (device) => device.eui64)])
     .map(([eui64, found]) => [eui64, unique(found.map((device) => normalizeMac(device.mac)))]));
@@ -253,7 +257,9 @@ function composeLinks({ history, facts, deep, devices, currentIds, unconfirmed, 
     const isInOtherFile = ({ files }) => meaning.isUncertain || files.length > 0 && meaning.files.length > 0 && !files.some((file) => meaning.files.includes(file));
     // Another device of the scan that shows the meaning can have the IP address now.
     const isKnownOther = ({ device }) => meaning.snapshot.devices.some((other) => other !== meaning.device && haveSameMac(other, device) && other.addresses?.length && !sharesAddress(other, meaning.device));
-    const shown = meaning ? records.filter((record) => record.device && (currentIds.get(record.snapshot)?.get(record.device.id) ?? null) !== null && isSame(withKnownMac(record, records), meaning, isInOtherFile(record)) && !isKnownOther(record)) : [];
+    // So can the device that the other file already used the id for in that scan.
+    const isOtherInFile = ({ files }) => records.some((record) => record.snapshot === meaning.snapshot && record.device && record.device.id !== meaning.device.id && files.includes(record.declaredIn));
+    const shown = meaning ? records.filter((record) => record.device && (currentIds.get(record.snapshot)?.get(record.device.id) ?? null) !== null && isSame(withKnownMac(record, records), meaning, isInOtherFile(record)) && !isKnownOther(record) && !isOtherInFile(record)) : [];
     const current = shown.length ? lastDevice(shown) : null;
     if (current) {
       // Other scans can show that the device with this id now has another address of its hardware.
@@ -271,18 +277,8 @@ function composeLinks({ history, facts, deep, devices, currentIds, unconfirmed, 
       : currentIds.get(facts).get(link[end]);
     return { ...link, source: endOf("source"), target: endOf("target") };
   }).filter((link) => link.source !== null && link.target !== null);
+  const isShown = (link) => link.source !== null && link.target !== null && link.source !== link.target;
   const links = [...linksOf(facts), ...unresolved];
-  // Two files can use one link id. Only now it is known whether these links connect the same devices.
-  const connects = (link) => JSON.stringify([[link.source, link.target].sort(), link.layer, link.relation]);
-  const reports = links.filter(exportOfFacts).map((link) => ({ id: link.id, connection: connects(link), file: exportOfFacts(link).source }));
-  const reportsById = Map.groupBy(facts.unresolvedLinks ? reports : [], ({ id }) => id);
-  for (const [index, link] of links.entries()) {
-    const sameId = exportOfFacts(link) ? reportsById.get(link.id) ?? [] : [];
-    if (!sameId.some(({ connection, file }) => connection !== connects(link) && file !== exportOfFacts(link).source)) continue;
-    // Files that report the same connection share the id.
-    const [file] = sameId.filter(({ connection }) => connection === connects(link)).map((report) => report.file).sort();
-    links[index] = { ...link, id: linkIdInFile(link, file) };
-  }
   if (deep && deep !== facts) {
     const exportOf = exportLookup(deep.evidence);
     links.push(...linksOf(deep).filter((link, index) => {
@@ -292,9 +288,22 @@ function composeLinks({ history, facts, deep, devices, currentIds, unconfirmed, 
       return !facts.unresolvedLinks && link.source === stored.source && link.target === stored.target;
     }));
   }
+  // Two files, or a file and SNMP, can use one link id. Only now it is known whether these links connect the same devices.
+  const connects = (link) => JSON.stringify([[link.source, link.target].sort(), link.layer, link.relation]);
+  const reports = links.filter(exportOfFacts).map((link) => ({ id: link.id, connection: connects(link), file: exportOfFacts(link).source }));
+  const reportsById = Map.groupBy(facts.unresolvedLinks ? reports : [], ({ id }) => id);
+  const foundById = Map.groupBy(facts.unresolvedLinks ? links.filter((link) => !exportOfFacts(link) && isShown(link)) : [], ({ id }) => id);
+  for (const [index, link] of links.entries()) {
+    const sameId = exportOfFacts(link) ? reportsById.get(link.id) ?? [] : [];
+    const isOther = sameId.some(({ connection, file }) => connection !== connects(link) && file !== exportOfFacts(link).source);
+    if (!isOther && !(sameId.length && foundById.get(link.id)?.some((found) => connects(found) !== connects(link)))) continue;
+    // Files that report the same connection share the id.
+    const [file] = sameId.filter(({ connection }) => connection === connects(link)).map((report) => report.file).sort();
+    links[index] = { ...link, id: linkIdInFile(link, file) };
+  }
   const ids = new Set();
   // Devices that were separate in a scan can be one device now.
-  return links.filter((link) => link.source !== null && link.target !== null && link.source !== link.target && !ids.has(link.id) && ids.add(link.id));
+  return links.filter((link) => isShown(link) && !ids.has(link.id) && ids.add(link.id));
 }
 
 /**
@@ -328,48 +337,58 @@ function mergeDevices(snapshots, withExports, isUnconfirmed, exportedIdsIn) {
     });
     for (const { stored } of records) if (isUnconfirmed(snapshot, stored, newer)) unconfirmed.add(stored);
     const isGone = (stored) => !withExports.has(snapshot) && unconfirmed.has(stored);
-    const matches = new Map(records.map((record) => [record, identifyDevice(devices, newer, record.candidate, origins, record.origin)]));
-    // Nothing shows which one of several devices of this scan it is, unless the MAC address does.
-    const claims = [...Map.groupBy(records.filter((record) => matches.get(record)), (record) => matches.get(record))];
-    const ambiguous = new Set(claims.flatMap(([device, found]) => {
-      const others = found.filter(({ origin }) => !origin.mac || origin.mac !== origins.get(device).ownMac);
-      const isOther = (left) => (right) => haveDifferentHardware(left.origin, right.origin);
-      // A device that is gone does not count if there is another one.
-      const present = others.filter(({ stored }) => !isGone(stored));
-      if (!present.length) return others.some((left) => others.some(isOther(left))) ? others : [];
-      return present.some((left) => present.some(isOther(left))) ? others : others.filter((left) => present.some(isOther(left)));
-    }));
-    // A MAC or EUI-64 address from another scan is not certain if this scan has it at a device with another address of the
-    // other kind, or if a separate device matches too.
-    const refuted = new Set(claims.flatMap(([device, found]) => {
-      const known = origins.get(device), mac = normalizeMac(device.mac);
-      const isDerived = ({ origin }) => !(mac && origin.mac === mac) && !(device.eui64 && origin.eui64 === device.eui64)
-        && Boolean(origin.mac && origin.mac === known.ownMac || origin.eui64 && origin.eui64 === known.ownEui64);
-      const derived = found.filter(isDerived);
-      return derived.length < found.length || derived.some(({ origin }) => haveDifferentHardware(origin, known)) ? derived : [];
-    }));
-    for (const device of new Set([...refuted].map((record) => matches.get(record)))) {
-      const mac = normalizeMac(device.mac), { eui64 } = device;
-      origins.set(device, { ...origins.get(device), ownMac: mac, ownEui64: eui64, mac, eui64 });
+    const byId = new Map(devices.map((device) => [device.id, device]));
+    const identify = ({ candidate, origin }) => {
+      // Most devices keep their id and MAC address, so this avoids a search through all devices.
+      const known = byId.get(candidate.id);
+      return known && origin.mac && origins.get(known).ownMac === origin.mac ? known : identifyDevice(devices, newer, candidate, origins, origin);
+    };
+    // This scan can have an EUI-64 address, which another one connected with a MAC address, at a device with another MAC address.
+    const withEui64 = Map.groupBy(records.filter(({ origin }) => origin.eui64), ({ origin }) => origin.eui64);
+    for (const { device } of newer) {
+      const known = origins.get(device);
+      if (known.ownEui64 && known.ownEui64 !== device.eui64 && withEui64.get(known.ownEui64)?.some(({ origin }) => haveDifferentHardware(origin, known))) forgetDerived(device, origins);
+    }
+    const refuted = new Set();
+    let matches, ambiguous;
+    // Without an address that was not certain, the other devices of this scan can match differently.
+    for (let found = null; !found || found.length;) {
+      matches = new Map(records.map((record) => [record, refuted.has(record) ? null : identify(record)]));
+      // Nothing shows which one of several devices of this scan it is, unless the MAC address does.
+      const claims = [...Map.groupBy(records.filter((record) => matches.get(record)), (record) => matches.get(record))];
+      ambiguous = new Set(claims.flatMap(([device, claimants]) => ambiguousOnes(claimants, origins.get(device), isGone)));
+      // A MAC or EUI-64 address from another scan is not certain if this scan has it at a device with another address of the
+      // other kind, or if a separate device matches too.
+      found = claims.flatMap(([device, claimants]) => {
+        const known = origins.get(device), mac = normalizeMac(device.mac);
+        const isDerived = ({ origin }) => !(mac && origin.mac === mac) && !(device.eui64 && origin.eui64 === device.eui64)
+          && Boolean(origin.mac && origin.mac === known.ownMac || origin.eui64 && origin.eui64 === known.ownEui64);
+        const derived = claimants.filter(isDerived);
+        return derived.length < claimants.length || derived.some(({ origin }) => haveDifferentHardware(origin, known)) ? derived : [];
+      });
+      for (const record of found) refuted.add(record);
+      for (const device of new Set(found.map((record) => matches.get(record)))) forgetDerived(device, origins);
     }
     const isCertain = (record) => Boolean(matches.get(record)) && !ambiguous.has(record) && !refuted.has(record);
     // The other ones can only have the IP address of a newer device. Nothing shows which one of several with it is meant.
     const byAddress = Map.groupBy(records.filter(({ stored }) => !isGone(stored)).flatMap((record) => (record.stored.addresses ?? []).map((address) => ({ address, record }))), ({ address }) => address);
     const isContested = (record, address) => byAddress.get(address).some((other) => other.record !== record && !(record.origin.mac && other.record.origin.mac === record.origin.mac));
     // This scan had a certain device at another IP address, so a device with a hardware address is not the same one.
-    const elsewhere = new Set(records.filter((record) => isCertain(record) && record.stored.addresses?.length).map((record) => matches.get(record)));
-    const sameAddress = new Map(records.filter((record) => index > 0 && !isCertain(record) && !ambiguous.has(record) && !isGone(record.stored)).flatMap((record) => {
+    // Neither is one without, unless the certain one only got a further address.
+    const elsewhere = new Map(records.filter((record) => isCertain(record) && record.stored.addresses?.length).map((record) => [matches.get(record), record.stored.addresses]));
+    const sameAddress = new Map(records.filter((record) => index > 0 && !isCertain(record) && !ambiguous.has(record) && !refuted.has(record) && !isGone(record.stored)).flatMap((record) => {
       const { candidate, origin } = record;
       const [found, ...others] = newer.filter((item) => sharesAddress(item, candidate) && !haveDifferentHardware(origins.get(item.device), origin));
       if (!found || others.length || candidate.addresses.some((address) => found.addresses.includes(address) && isContested(record, address))) return [];
-      return (origin.mac || origin.eui64) && elsewhere.has(found.device) ? [] : [[record, found.device]];
+      const earlier = elsewhere.get(found.device);
+      return earlier && (origin.mac || origin.eui64 || !earlier.some((address) => found.addresses.includes(address))) ? [] : [[record, found.device]];
     }));
     for (const found of Map.groupBy(sameAddress.keys(), (record) => sameAddress.get(record)).values()) {
       if (found.some((left) => found.some((right) => haveDifferentHardware(left.origin, right.origin)))) for (const record of found) sameAddress.delete(record);
     }
     for (const record of [...records.filter(isCertain), ...records.filter((item) => !isCertain(item))]) {
       const { stored, candidate, origin } = record;
-      const identified = ambiguous.has(record) || refuted.has(record) ? null : identifyDevice(devices, newer, candidate, origins, origin);
+      const identified = ambiguous.has(record) || refuted.has(record) ? null : identify(record);
       const { device, certain } = index === 0 ? addDevice(devices, candidate, origins, origin) : mergeDevice(devices, newer, candidate, origins, origin, identified, isGone(stored), sameAddress.get(record));
       if (!device) {
         gone.push(stored);
@@ -399,6 +418,22 @@ function addDevice(devices, candidate, origins, origin) {
   devices.push(device);
   origins.set(device, origin);
   return { device, certain: true };
+}
+
+/** Returns the devices of one scan that match one newer device, although their addresses show that they are different ones. */
+function ambiguousOnes(claimants, known, isGone) {
+  const others = claimants.filter(({ origin }) => !origin.mac || origin.mac !== known.ownMac);
+  const isOther = (left) => (right) => haveDifferentHardware(left.origin, right.origin);
+  // A device that is gone does not count if there is another one.
+  const present = others.filter(({ stored }) => !isGone(stored));
+  if (!present.length) return others.some((left) => others.some(isOther(left))) ? others : [];
+  return present.some((left) => present.some(isOther(left))) ? others : others.filter((left) => present.some(isOther(left)));
+}
+
+/** Removes the MAC and EUI-64 address that a device has only from another scan. */
+function forgetDerived(device, origins) {
+  const mac = normalizeMac(device.mac), { eui64 } = device;
+  origins.set(device, { ...origins.get(device), ownMac: mac, ownEui64: eui64, mac, eui64 });
 }
 
 /**
