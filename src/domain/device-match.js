@@ -17,12 +17,13 @@ export function deviceByAddress(devices, wanted) {
 }
 
 /**
- * Returns whether two devices with the same id are different. MAC addresses show
- * it. The exports of two files can use the same simple ids, so their devices are
+ * Returns whether two devices with the same id are different. MAC and EUI-64
+ * addresses show it. The exports of two files can use the same simple ids, so their devices are
  * different unless they share an address.
  */
 export function isOtherDevice(left, right, inOtherFile) {
   if (haveDifferentMacs(left, right)) return true;
+  if (left.eui64 && right.eui64) return left.eui64 !== right.eui64;
   return inOtherFile && !haveSameMac(left, right) && !sharesAddress(left, right);
 }
 

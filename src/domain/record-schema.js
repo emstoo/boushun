@@ -71,6 +71,7 @@ const deviceFields = {
   name: string,
   addresses: list(identifier),
   mac: identifier,
+  eui64: identifier,
   interface: identifier,
   state: text,
   role: text,

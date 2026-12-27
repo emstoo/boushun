@@ -27,7 +27,7 @@ export function linkIdInFile(link, filePath) {
 
 /** Returns an id for a device of one file that has neither a MAC nor an IP address. */
 export function deviceIdInFile(device, filePath) {
-  const address = device.mac ? normalizeEui64(device.mac) : null;
+  const address = normalizeEui64(device.mac);
   return `device:controller:${digest([filePath, device.id ?? null, address])}`;
 }
 
