@@ -159,8 +159,7 @@ test("[UI-10] drag, pan, wheel, button zoom, and reset keep pins and viewport se
   });
   await expect(node).not.toHaveAttribute("transform", before);
   await expect(page.locator("#detail-drawer")).toBeHidden();
-  const saved = await (await page.request.get(`${demo.baseURL}/api/state`)).json();
-  expect(saved.layout["logical:device:nas"]).toBeTruthy();
+  await expect.poll(async () => Object.keys(await savedLayout(page))).toEqual(["logical:device:nas"]);
 
   const camera = page.locator(".graph-camera");
   const initialCamera = await camera.getAttribute("transform");
@@ -201,6 +200,8 @@ async function refreshSources(page) {
   await page.locator("#passive-scan").evaluate((element) => element.click());
   await expect(page.locator(".graph-camera[data-outdated]")).toHaveCount(0);
   await expect(page.locator("#loading-overlay")).toBeHidden();
+  // A dropped card draws a new graph too. The button is enabled again only after the refresh.
+  await expect(page.locator("#passive-scan")).toBeEnabled();
 }
 
 const savedLayout = async (page) => (await (await page.request.get(`${demo.baseURL}/api/state`)).json()).layout;
@@ -305,7 +306,7 @@ test("[UI-10, TOP-18] a card dropped while another one is being saved survives a
   await expect.poll(async () => Object.keys(await savedLayout(page)).sort()).toEqual(["logical:device:nas", "logical:device:self"]);
 });
 
-test("[UI-10, TOP-18] an outdated refresh during a save does not remove other pins", async ({ page }) => {
+for (const fails of [false, true]) test(`[UI-10, TOP-18] an outdated refresh during a save that ${fails ? "fails" : "succeeds"} does not remove other pins`, async ({ page }) => {
   await openDemo(page);
   const [storage, scanner] = [page.locator(".graph-node", { hasText: "storage.demo.test" }), page.locator(".graph-node.role-scanner")];
   const hold = () => { let release; const held = new Promise((resolve) => { release = resolve; }); return { held, release }; };
@@ -318,24 +319,27 @@ test("[UI-10, TOP-18] an outdated refresh during a save does not remove other pi
     await route.fulfill({ response });
   });
   await page.route("**/api/layout", async (route) => {
-    const response = await route.fetch();
     saves += 1;
-    if (saves === 2) await save.held;
-    await route.fulfill({ response });
+    if (saves !== 2) return route.continue();
+    if (!fails) await route.fetch();
+    await save.held;
+    return route.fulfill(fails ? { status: 500, json: { error: "disk full" } } : { json: {} });
   });
+  const before = await scanner.getAttribute("transform");
   const refreshed = refreshSources(page);
   await expect.poll(() => outdated).toBe(true);
   await dragCard(storage);
   await dragCard(scanner);
   await expect.poll(() => saves).toBe(2);
-  const pinned = await storage.getAttribute("transform");
+  const pinned = await Promise.all([storage, scanner].map((card) => card.getAttribute("transform")));
   refresh.release();
   await refreshed;
   save.release();
-  await expect(storage).toHaveAttribute("transform", pinned);
+  if (fails) await expect(page.locator("#toast")).toHaveText("Layout was not saved: disk full");
+  await expect(storage).toHaveAttribute("transform", pinned[0]);
+  await expect(scanner).toHaveAttribute("transform", fails ? before : pinned[1]);
   await dragCard(scanner);
-  await expect.poll(() => saves).toBe(3);
-  expect(Object.keys(await savedLayout(page)).sort()).toEqual(["logical:device:nas", "logical:device:self"]);
+  await expect.poll(async () => Object.keys(await savedLayout(page)).sort()).toEqual(["logical:device:nas", "logical:device:self"]);
 });
 
 test("[UI-10, TOP-18] a failed reset does not bring back the pins of a later one", async ({ page }) => {
@@ -380,6 +384,7 @@ test("[UI-10, TOP-18] the answer to a reset does not change a database that was 
   await page.request.post(`${demo.baseURL}/api/database/import`, { data: { confirmation: "IMPORT", database } });
   await refreshSources(page);
   release();
+  await expect(page.locator("#toast")).toHaveText("Automatic layout restored.");
   await expect(node).toHaveAttribute("transform", "translate(700 300)");
   expect(await savedLayout(page)).toEqual(layout);
 });
@@ -404,8 +409,8 @@ test("[UI-10, TOP-18] a change that waits for another save does not reach a data
   await refreshSources(page);
   await expect(node).toHaveAttribute("transform", "translate(700 300)");
   release();
-  await expect.poll(() => statuses).toEqual([409, 409]);
   await expect(page.locator("#toast")).toContainText("Layout was not reset: The database changed");
+  expect(statuses).toEqual([409]);
   await expect(node).toHaveAttribute("transform", "translate(700 300)");
   expect(await savedLayout(page)).toEqual(database.state.layout);
 });

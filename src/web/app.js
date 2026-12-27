@@ -22,6 +22,7 @@ const state = {
   payload: null,
   // The layout in the database, the changes that are not saved yet, and both together.
   savedPositions: {},
+  layoutRevision: 0,
   layoutChanges: [],
   layoutSaves: Promise.resolve(),
   positions: {},
@@ -98,12 +99,10 @@ async function loadState() {
   dom["load-error"].classList.add("hidden");
   setLoading(true, "Loading observations", "Reading the local evidence store.");
   try {
-    const [payload, history, database] = await Promise.all([api("/api/state"), api("/api/history"), api("/api/database")]);
+    const { payload, history, layoutRevision } = await fetchPayload();
     if (epoch !== state.epoch) return;
-    payload.database = database.summary;
-    payload.maxDatabaseImportBytes = database.maxImportBytes;
     state.history = history;
-    applyPayload(payload);
+    applyPayload(payload, layoutRevision);
     if (payload.activeScan) {
       setLoading(false);
       await resumeScan(payload.activeScan);
@@ -122,11 +121,21 @@ async function loadState() {
   }
 }
 
-function applyPayload(payload) {
+async function fetchPayload() {
+  const { layoutRevision } = state;
+  const [payload, history, database] = await Promise.all([api("/api/state"), api("/api/history"), api("/api/database")]);
+  payload.database = database.summary;
+  payload.maxDatabaseImportBytes = database.maxImportBytes;
+  return { payload, history, layoutRevision };
+}
+
+function applyPayload(payload, layoutRevision) {
+  const isSameDatabase = state.payload?.databaseGeneration === payload.databaseGeneration;
   // The dragged card belongs to a database that is gone.
-  if (state.payload && state.payload.databaseGeneration !== payload.databaseGeneration) cancelDrag();
+  if (state.payload && !isSameDatabase) cancelDrag();
+  // The layout can be older than one that was saved since the request.
+  if (!state.payload || !isSameDatabase || layoutRevision === state.layoutRevision) state.savedPositions = payload.layout ?? {};
   state.payload = payload;
-  state.savedPositions = payload.layout ?? {};
   updatePositions();
   state.macTimelineIndex = null;
   state.macTimeline = null;
@@ -487,10 +496,14 @@ function saveLayout(change) {
   updatePositions();
   const save = state.layoutSaves.then(async () => {
     try {
+      // The page can load another database before and during the save.
+      const isGone = () => state.payload.databaseGeneration !== databaseGeneration;
+      if (isGone()) throw new Error("The database changed");
       const positions = change(state.savedPositions);
       await runtime.saveLayout(positions, databaseGeneration);
-      // The page can have loaded another database in the meantime.
-      if (state.payload.databaseGeneration === databaseGeneration) state.savedPositions = positions;
+      if (isGone()) return;
+      state.savedPositions = positions;
+      state.layoutRevision += 1;
     } finally {
       state.layoutChanges.shift();
       const shown = JSON.stringify(state.positions);
@@ -2021,12 +2034,10 @@ async function pollScan(id) {
     dom["loading-subtitle"].textContent = job.progress?.message || `${job.progress?.completed ?? 0}/${job.progress?.total ?? 0}`;
     dom["scan-progress"].value = job.progress?.percent ?? 0;
     if (job.status === "completed") {
-      const [payload, history, database] = await Promise.all([api("/api/state"), api("/api/history"), api("/api/database")]);
+      const { payload, history, layoutRevision } = await fetchPayload();
       if (epoch !== state.epoch) return;
-      payload.database = database.summary;
-      payload.maxDatabaseImportBytes = database.maxImportBytes;
       state.history = history;
-      applyPayload(payload);
+      applyPayload(payload, layoutRevision);
       if (["tcp-services", "udp-services"].includes(job.input?.kind)) switchSection("ports");
       showToast(job.input?.kind === "tcp-services"
         ? "TCP service discovery completed."
