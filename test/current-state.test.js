@@ -364,6 +364,11 @@ test("[INV-04, EXT-06] a device that only an earlier export contained disappears
   assert.deepEqual(ids(claimed, passive), ["device:switch", "device:polled"]);
   // Without a MAC address, it can be the same device. One response shows only one of them.
   assert.deepEqual(ids({ ...answered, devices: [...deep.devices, { ...device("alias", null, 11), source: "controller-export" }] }, passive), ["device:switch", "device:ap", "device:polled"]);
+  // Earlier releases stored an unknown MAC address as it was.
+  for (const mac of [null, "00:00:00:00:00:00"]) {
+    const both = { ...answered, devices: [{ ...onlyExported, id: "device:unknown", mac }, onlyExported] };
+    assert.deepEqual(ids(both, passive), ["device:ap"]);
+  }
   // Its name does not move to another device that has the IP address now.
   const named = snapshot("1", "deep", { devices: [{ ...device("ap", null, 11), name: "AP Lobby", role: "access-point", source: "controller-export" }] });
   const laptop = { ...device("laptop", 21, 11), name: null };

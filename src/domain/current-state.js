@@ -52,7 +52,7 @@ export function composeCurrentSnapshot(snapshots = []) {
   // Neither does a response from an address that another one of the devices in `newer` has now.
   const isUnconfirmed = (snapshot, device, newer) => isExportOnly(snapshot, device)
     && !device.addresses?.some((address) => responding.has(JSON.stringify([snapshot.id, address]))
-      && !snapshot.devices.some((other) => (!isExportOnly(snapshot, other) || haveDifferentMacs(other, device) || !device.mac && other.id !== device.id) && other.addresses?.includes(address))
+      && !snapshot.devices.some((other) => (!isExportOnly(snapshot, other) || haveDifferentMacs(other, device) || !normalizeMac(device.mac) && other.id !== device.id) && other.addresses?.includes(address))
       && !newer.some((other) => other.addresses.includes(address) && !haveSameMac(other, device)));
   const { devices, currentIds, unconfirmed } = mergeDevices([...new Set([base, facts, ...newestFirst].filter(Boolean))], withExports, isUnconfirmed, exportedIdsIn);
   const discovery = {
@@ -172,7 +172,7 @@ function exportFacts() {
   return {
     exportedIdsIn,
     // Switches know devices by MAC address. Releases up to v0.2.1 could store another one with the same id.
-    isFoundBySnmp: (snapshot, device) => Boolean(device.mac) && snmpTargetsIn(snapshot).has(device.id),
+    isFoundBySnmp: (snapshot, device) => normalizeMac(device.mac) !== null && snmpTargetsIn(snapshot).has(device.id),
   };
 }
 
@@ -208,7 +208,8 @@ function composeLinks({ history, facts, deep, devices, currentIds, unconfirmed, 
   // It gets another id if a device already has this one.
   for (const { id } of devices) respondingIds.delete(id);
   const idByMac = new Map(devices.filter((device) => normalizeMac(device.mac)).toReversed().map((device) => [normalizeMac(device.mac), device.id]));
-  const idsByEui64 = Map.groupBy(devices.filter((device) => device.eui64), (device) => device.eui64);
+  const devicesByEui64 = Map.groupBy(devices.filter((device) => device.eui64), (device) => device.eui64);
+  const macByEui64 = new Map(searched.flatMap((snapshot) => snapshot.devices ?? []).filter((device) => device.eui64 && normalizeMac(device.mac)).map((device) => [device.eui64, normalizeMac(device.mac)]));
   // Adds the MAC address that an earlier scan showed for the id and IP address in the same file.
   const withKnownMac = (record, records) => {
     if (normalizeMac(record.device.mac)) return record;
@@ -241,9 +242,10 @@ function composeLinks({ history, facts, deep, devices, currentIds, unconfirmed, 
     // Only the scanner has this id, also if its MAC address changed.
     if (meaning?.device.id === "device:self") return devices.some((device) => device.id === "device:self") ? "device:self" : null;
     const { eui64, addresses } = meaning?.device ?? {};
-    const mac = normalizeMac(meaning ? meaning.device.mac : id.startsWith("device:mac:") ? id.slice("device:mac:".length) : null);
+    const mac = normalizeMac(meaning ? meaning.device.mac : id.startsWith("device:mac:") ? id.slice("device:mac:".length) : null) ?? macByEui64.get(eui64) ?? null;
     if (mac && idByMac.has(mac)) return idByMac.get(mac);
-    if (eui64 && idsByEui64.has(eui64)) return idsByEui64.get(eui64).length === 1 ? idsByEui64.get(eui64)[0].id : null;
+    const sameEui64 = (devicesByEui64.get(eui64) ?? []).filter((device) => !haveDifferentMacs(device, { mac }));
+    if (sameEui64.length) return sameEui64.length === 1 ? sameEui64[0].id : null;
     // The current state contains only some of the scans, and not all of their devices. Another export can list the device now.
     // The same file can mean the same device at another address, but not if nothing confirmed the new address.
     const isInOtherFile = ({ files }) => meaning.isUncertain || files.length > 0 && meaning.files.length > 0 && !files.some((file) => meaning.files.includes(file));

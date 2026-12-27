@@ -149,7 +149,7 @@ function applyController(snapshot, controller, earlierIds = new Map()) {
   const exportOf = exportLookup(controller.evidence);
   const fileOf = (item) => exportOf(item)?.source;
   // Some devices have only an address of another kind, such as EUI-64. Their id can also mean a local device.
-  const hasOtherAddress = ({ id, mac }) => Boolean(mac && (id || normalizeEui64(mac))) && !isUnknownMac(mac) && !localDevices.some((device) => device.id === id);
+  const hasOtherAddress = ({ id, mac }) => Boolean(mac && ((id ?? null) !== null || normalizeEui64(mac))) && !isUnknownMac(mac) && !localDevices.some((device) => device.id === id);
   // The records of one device are matched together, so the order of the exports does not matter.
   const locals = new Map(controller.devices.map((input) => [input, byMac.has(normalizeMac(input.mac)) ? [byMac.get(normalizeMac(input.mac))] : localsByAddress(localDevices, input, controller.devices)]));
   const groups = groupByDevice(controller.devices, fileOf, (input) => locals.get(input));
@@ -163,6 +163,7 @@ function applyController(snapshot, controller, earlierIds = new Map()) {
     named.mac = mac;
     byMac.set(mac, named);
   }
+  const eui64s = new Map();
   const records = controller.devices.map((input) => {
     const group = groups.get(input);
     const sameMac = byMac.get(group.mac);
@@ -181,7 +182,7 @@ function applyController(snapshot, controller, earlierIds = new Map()) {
         existing.mac = group.mac;
         byMac.set(existing.mac, existing);
       }
-      if (group.eui64) existing.eui64 ??= group.eui64;
+      if (identified && group.eui64) eui64s.set(existing, new Set(eui64s.get(existing)).add(group.eui64));
       existing.evidenceIds = [...new Set([...existing.evidenceIds, ...(input.evidenceIds ?? [])])];
       existing.sourceKinds = [...new Set([...(existing.sourceKinds ?? []), "controller-export"] )];
     } else if (group.mac || group.addresses.length || group.records.some(hasOtherAddress)) {
@@ -204,6 +205,8 @@ function applyController(snapshot, controller, earlierIds = new Map()) {
     }
     return { input, device, identified, file: fileOf(input) };
   });
+  // Exports can give a local device several EUI-64 addresses. Then nothing shows which one it has.
+  for (const [device, found] of eui64s) if (found.size === 1) [device.eui64] = found;
   assignIds(records, localDevices, snapshot.devices);
   const byOwnId = new Map(snapshot.devices.filter((item) => item.mac).map((item) => [ownDeviceId(item), item]));
   const exported = records.map(({ input, device, identified, file }) => {
@@ -329,9 +332,10 @@ function localsByAddress(localDevices, input, exportedDevices) {
 function matchByAddress(localDevices, input, exportedDevices) {
   const matches = localsByAddress(localDevices, input, exportedDevices);
   const named = matches.find((device) => device.id === input.id);
-  // These have no MAC address if the export has one, which then shows that all of them are the same device.
-  // Their order in the neighbor cache does not matter.
-  const known = named ?? (normalizeMac(input.mac) ? matches.toSorted((left, right) => left.id.localeCompare(right.id))[0] : null);
+  // These have no MAC address if the export has one, which then shows that all of them are the same device. Their order in
+  // the neighbor cache does not matter. As for deviceByAddress(), the export has to list all their addresses.
+  const isListed = (device) => device.addresses.every((address) => address.includes(":") || input.addresses.includes(address));
+  const known = named ?? (normalizeMac(input.mac) && matches.every(isListed) ? matches.toSorted((left, right) => left.id.localeCompare(right.id))[0] : null);
   if (known) return { device: known, identified: true };
   const device = input.addresses?.map((address) => matches.findLast((item) => item.addresses.includes(address))).find(Boolean);
   return { device, identified: Boolean(device) && deviceByAddress(localDevices, input) === device };
