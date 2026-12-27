@@ -311,7 +311,7 @@ test("[INV-04, EXT-06] an unresolved link uses only local devices of earlier sca
   assert.deepEqual(linkSummary([deepWith(sw, device("ap", 11, 11)), later([sw, { ...device("ap", null, 11), source: "controller-export" }]), refreshed]), []);
   // The id is certain also without a MAC address if no newer scan found the address elsewhere.
   assert.deepEqual(linkSummary([deepWith(sw, device("ap", null, 11)), later([sw])]), [["x", "device:switch", "device:ap"]]);
-  // The export no longer contains this device, so its id means nothing.
+  // Nothing shows what the id meant: the export no longer contains the device, and the scans stored no exported ids.
   const onlyExported = { ...device("ap", 11, 11), source: "controller-export" };
   assert.deepEqual(linkSummary([deepWith(sw, onlyExported), later([sw])]), []);
   assert.deepEqual(linkSummary([deepWith(sw, onlyExported), later([sw, device("local", 11, 11)])]), []);

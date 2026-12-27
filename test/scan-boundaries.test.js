@@ -96,8 +96,8 @@ test("[EXT-07] every kind of scan gets the controller exports of the stored snap
   const { server } = await createBoushunServer({
     host: "127.0.0.1", port: 0, startScheduler: false, scanManager: scans,
     allowedCIDRs: ["192.168.50.0/24"],
-    store: { async initialize() {}, async read() { return { settings: {}, snapshots: [{ ...collectDemo(), evidence: [evidence] }] }; } },
-    collector: async ({ previousExports }) => { received.push([...previousExports]); throw new Error("stop"); },
+    store: { async initialize() {}, async read() { return { settings: {}, snapshots: [{ ...collectDemo(), evidence: [evidence], devices: [{ id: "x", addresses: [] }], exportedIds: [{ file: evidence.source, ids: [{ id: "x", deviceId: "x" }, { id: "y" }] }] }] }; } },
+    collector: async ({ previousExports, earlierIds }) => { received.push([[...previousExports], [...earlierIds]]); throw new Error("stop"); },
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(async () => { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); });
@@ -108,7 +108,7 @@ test("[EXT-07] every kind of scan gets the controller exports of the stored snap
     assert.equal(response.status, 202);
     await scans.wait((await response.json()).job.id);
   }
-  assert.deepEqual(received, Array(3).fill([["/exports/a.json", evidence]]));
+  assert.deepEqual(received, Array(3).fill([[["/exports/a.json", evidence]], [["/exports/a.json", new Set(["x"])]]]));
 });
 
 test("[API-11, EXT-10] malformed SNMP configuration never reaches public job errors", async (t) => {

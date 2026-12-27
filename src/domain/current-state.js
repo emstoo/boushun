@@ -1,4 +1,4 @@
-import { exportedIdsOf, exportLookup } from "./controller-exports.js";
+import { exportedIdsOf, exportLookup, linkIdInFile } from "./controller-exports.js";
 import { isOnlyExported, isOtherDevice, sharesAddress, unusedDeviceId } from "./device-match.js";
 import { haveDifferentMacs, haveSameMac, normalizeMac } from "./mac.js";
 import { observationChecks, currentResponses } from "./observation.js";
@@ -188,30 +188,31 @@ function composeLinks({ history, facts, deep, devices, currentIds, unconfirmed, 
   const linksOf = (snapshot) => (snapshot.explicitLinks ?? []).map((link) => ({ ...link, source: idIn(snapshot, link.source), target: idIn(snapshot, link.target) }));
   const wanted = new Set((facts.unresolvedLinks ?? []).flatMap((link) => [link.source, link.target]));
   const searched = wanted.size ? history : [];
-  // Ids of devices that something else than an export showed mean the same device for all files.
-  const known = Map.groupBy(searched.flatMap((snapshot) => (snapshot.devices ?? [])
-    .filter((device) => wanted.has(device.id) && !isUnconfirmed(snapshot, device))
-    .map((device) => ({ snapshot, device, files: exportedIdsIn(snapshot).filter(({ id, deviceId }) => id === device.id && deviceId === id).map(({ file }) => file) }))), ({ device }) => device.id);
-  // An id of a file means what the file said last, also if only the file showed that device.
-  const exported = Map.groupBy(searched.flatMap((snapshot) => exportedIdsIn(snapshot).filter(({ id }) => wanted.has(id)).map(({ file, id, device }) => ({
-    snapshot, files: [file], key: exportKey(file, id), device,
-  }))), ({ key }) => key);
+  // What each id meant in the scans: for all files if something else than an export showed the device, else for the file that declared it.
+  const meanings = Map.groupBy(searched.flatMap((snapshot) => [
+    ...(snapshot.devices ?? []).filter((device) => wanted.has(device.id) && !isUnconfirmed(snapshot, device))
+      .map((device) => ({ snapshot, id: device.id, device, files: device.source !== "controller-export" ? [] : exportedIdsIn(snapshot).filter(({ id, deviceId }) => id === device.id && deviceId === id).map(({ file }) => file) })),
+    ...exportedIdsIn(snapshot).filter(({ id }) => wanted.has(id)).map(({ file, id, device }) => ({ snapshot, id, device, declaredIn: file, files: [file] })),
+  ]), ({ id }) => id);
   // Returns the device that the last of the records means, or null if the records of that scan mean several devices or an uncertain one.
   const lastDevice = (records) => {
     const items = records.filter(({ snapshot }) => snapshot === records.at(-1).snapshot);
-    // Releases up to v0.2.1 could store different devices with the same id.
-    if (items.some((left) => !left.device || items.some((right) => right.device && haveDifferentMacs(left.device, right.device)))) return null;
+    // Several files can use one id for different devices, and releases up to v0.2.1 could store them with it.
+    if (items.some((left) => !left.device || items.some((right) => right.device && right.device !== left.device && isOtherDevice(left.device, right.device, true)))) return null;
     return items.find(({ device }) => normalizeMac(device.mac)) ?? items[0];
   };
   // buildInventory() adds a device with such an id for a response from an unknown address.
   const knownAddresses = new Set(devices.flatMap((device) => device.addresses));
   const respondingIds = new Set(responses.filter(({ address }) => !knownAddresses.has(address)).map(({ address }) => `device:ip:${address}`));
+  // It gets another id if a device already has this one.
+  for (const { id } of devices) respondingIds.delete(id);
   const idByMac = new Map(devices.toReversed().map((device) => [normalizeMac(device.mac), device.id]));
   const earlierId = (id, file) => {
     // The device of another file counts only if the file of the link never declared the id.
-    const own = exported.get(exportKey(file, id));
-    const found = own?.filter(({ device }) => device !== undefined) ?? [];
-    const records = found.length ? found : (known.get(id) ?? []).filter(({ files }) => !own || !files.length);
+    const all = meanings.get(id) ?? [];
+    const own = all.filter(({ declaredIn }) => declaredIn && declaredIn === file);
+    const found = own.filter(({ device }) => device !== undefined);
+    const records = found.length ? found : all.filter(({ device, files }) => device !== undefined && (!own.length || !files.length));
     const newest = records.length ? lastDevice(records) : undefined;
     if (newest === null) return null;
     const mac = normalizeMac(newest?.device.mac);
@@ -221,6 +222,10 @@ function composeLinks({ history, facts, deep, devices, currentIds, unconfirmed, 
     const current = shown.length ? lastDevice(shown) : null;
     const inOtherFile = current?.files.length && newest.files.length && !current.files.some((item) => newest.files.includes(item));
     if (current && !isOtherDevice(current.device, newest.device, inOtherFile)) return currentIds.get(current.snapshot).get(current.device.id);
+    // Another file can list the device with this id now.
+    const listed = all.filter(({ snapshot, device }) => snapshot === facts && device);
+    const moved = newest && listed.length ? lastDevice(listed) : null;
+    if (moved && !isOtherDevice(moved.device, newest.device, true)) return currentIds.get(facts).get(moved.device.id);
     return !mac && respondingIds.has(id) ? id : null;
   };
   const exportOfFacts = exportLookup(facts.evidence);
@@ -230,8 +235,14 @@ function composeLinks({ history, facts, deep, devices, currentIds, unconfirmed, 
       ? earlierId(link[end], exportOfFacts(link)?.source)
       : currentIds.get(facts).get(link[end]);
     return { ...link, source: endOf("source"), target: endOf("target") };
-  });
-  const links = [...linksOf(facts), ...unresolved];
+  }).filter((link) => link.source !== null && link.target !== null);
+  const resolved = linksOf(facts);
+  // Two files can use one link id. Only now it is known whether these links connect the same devices.
+  const connects = (link) => JSON.stringify([[link.source, link.target].sort(), link.layer, link.relation]);
+  const linksById = Map.groupBy([...resolved, ...unresolved], (link) => link.id);
+  const withOwnId = (link) => linksById.get(link.id).some((other) => connects(other) !== connects(link))
+    ? { ...link, id: linkIdInFile(link, exportOfFacts(link)?.source) } : link;
+  const links = [...resolved, ...unresolved.map(withOwnId)];
   if (deep && deep !== facts) {
     const exportOf = exportLookup(deep.evidence);
     links.push(...linksOf(deep).filter((link, index) => {

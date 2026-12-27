@@ -64,6 +64,12 @@ export function lastExports(snapshots = []) {
     .filter((record) => record.type === "controller-export" && typeof record.id === "string").map((record) => [record.source, record]));
 }
 
+/** Returns the ids for which each controller export showed a device in the stored scans, by file path. */
+export function earlierIds(snapshots = []) {
+  const found = snapshots.filter(Boolean).flatMap(exportedIdsOf).filter(({ device }) => device !== undefined);
+  return new Map([...Map.groupBy(found, ({ file }) => file)].map(([file, items]) => [file, new Set(items.map(({ id }) => id))]));
+}
+
 function linkIdFor(parts) {
   return `link:controller:${digest(parts)}`;
 }

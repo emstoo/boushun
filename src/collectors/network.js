@@ -45,7 +45,7 @@ export async function collectNetwork(options = {}) {
 
   const controllerPaths = options.controllerSnapshotPaths ?? splitPaths(process.env.BOUSHUN_CONTROLLER_SNAPSHOT_PATHS);
   const controller = await controllerCollector(controllerPaths, snapshot.observedAt, options.previousExports);
-  applyController(snapshot, controller);
+  applyController(snapshot, controller, options.earlierIds);
   snapshot.sources.push({
     id: "controller-exports",
     label: "Controller exports",
@@ -143,7 +143,7 @@ function discoverySource(id, label, records, warnings) {
   };
 }
 
-function applyController(snapshot, controller) {
+function applyController(snapshot, controller, earlierIds = new Map()) {
   const localDevices = [...snapshot.devices];
   const byMac = new Map(localDevices.filter((item) => item.mac).map((item) => [item.mac, item]));
   const exportOf = exportLookup(controller.evidence);
@@ -151,13 +151,15 @@ function applyController(snapshot, controller) {
   // Some devices have only an address of another kind, such as EUI-64. Their id can also mean a local device.
   const hasOtherAddress = ({ id, mac }) => Boolean(mac && (id || normalizeEui64(mac))) && !isUnknownMac(mac) && !localDevices.some((device) => device.id === id);
   // The records of one device are matched together, so the order of the exports does not matter.
-  const localOf = (input) => byMac.get(normalizeMac(input.mac)) ?? matchByAddress(localDevices, input, controller.devices).device;
-  const groups = groupByDevice(controller.devices, fileOf, localOf);
+  const locals = new Map(controller.devices.map((input) => [input, byMac.get(normalizeMac(input.mac)) ?? matchByAddress(localDevices, input, controller.devices).device]));
+  const groups = groupByDevice(controller.devices, fileOf, (input) => locals.get(input));
+  // Only together, the records of a device show all addresses that it claims.
+  const exportedDevices = [...new Set(groups.values())];
   // A record that names a local device shows its MAC address, which also identifies it for the other records.
   for (const input of controller.devices) {
     const { mac, addresses } = groups.get(input);
     const named = localDevices.find((device) => device.id === input.id);
-    if (!mac || byMac.has(mac) || !named || matchByAddress(localDevices, { ...input, mac, addresses }, controller.devices).device !== named) continue;
+    if (!mac || byMac.has(mac) || !named || matchByAddress(localDevices, { ...input, mac, addresses }, exportedDevices).device !== named) continue;
     named.mac = mac;
     byMac.set(mac, named);
   }
@@ -165,7 +167,7 @@ function applyController(snapshot, controller) {
     const group = groups.get(input);
     const sameMac = byMac.get(group.mac);
     const match = sameMac ? { device: sameMac, identified: true }
-      : matchByAddress(localDevices, { ...input, mac: group.mac, addresses: group.addresses }, controller.devices);
+      : matchByAddress(localDevices, { ...input, mac: group.mac, addresses: group.addresses }, exportedDevices);
     const existing = match.device ?? group.device;
     const identified = !match.device || match.identified;
     let device = existing;
@@ -181,7 +183,7 @@ function applyController(snapshot, controller) {
       }
       existing.evidenceIds = [...new Set([...existing.evidenceIds, ...(input.evidenceIds ?? [])])];
       existing.sourceKinds = [...new Set([...(existing.sourceKinds ?? []), "controller-export"] )];
-    } else if (group.mac || group.addresses.length || hasOtherAddress(input)) {
+    } else if (group.mac || group.addresses.length || group.records.some(hasOtherAddress)) {
       device = {
         id: null,
         name: input.name ?? null,
@@ -201,14 +203,15 @@ function applyController(snapshot, controller) {
     return { input, device, identified, file: fileOf(input) };
   });
   assignIds(records, localDevices, snapshot.devices);
+  const byOwnId = new Map(snapshot.devices.filter((item) => item.mac).map((item) => [ownDeviceId(item), item]));
   const exported = records.map(({ input, device, identified, file }) => {
     // In its file, a record without an id has the generated one, also if other files use that for another device.
     const id = input.id ?? generatedId(input, file);
-    // Without an address, only the id itself can name a local device.
-    const named = device ?? localDevices.find((item) => item.id === id);
+    // Without an address, only the id itself can name a device: a local one, or any one by its MAC address.
+    const named = device ?? localDevices.find((item) => item.id === id) ?? byOwnId.get(id);
     return { id, file, deviceId: identified ? named?.id : null };
   });
-  const { resolved, unresolved } = resolveLinks(controller.links, exported, snapshot.devices, fileOf);
+  const { resolved, unresolved } = resolveLinks(controller.links, exported, snapshot.devices, fileOf, earlierIds);
   snapshot.explicitLinks = [...(snapshot.explicitLinks ?? []), ...resolved];
   // The device can still be known from an earlier scan, so composeCurrentSnapshot() looks for it.
   snapshot.unresolvedLinks = unresolved;
@@ -231,8 +234,11 @@ function applyController(snapshot, controller) {
 function groupByDevice(inputs, fileOf, localOf) {
   const join = (items, keysOf, canJoin) => {
     const groupOf = new Map(items.map((item) => [item, [item]]));
-    for (const sameKey of Map.groupBy(items.flatMap((item) => keysOf(item).map((key) => ({ item, key }))), ({ key }) => key).values()) {
-      const joined = [...new Set(sameKey.map(({ item }) => groupOf.get(item)))].flat();
+    // An id that means several devices by itself does not affect the records of other ids.
+    const sameKeys = [...Map.groupBy(items.flatMap((item) => keysOf(item).map((key) => ({ item, key }))), ({ key }) => key).values()]
+      .map((sameKey) => [...new Set(sameKey.map(({ item }) => item))]).filter(canJoin);
+    for (const sameKey of sameKeys) {
+      const joined = [...new Set(sameKey.map((item) => groupOf.get(item)))].flat();
       for (const item of joined) groupOf.set(item, joined);
     }
     return [...new Set(groupOf.values())].flatMap((group) => canJoin(group) ? [group.flat()] : group);
@@ -242,13 +248,16 @@ function groupByDevice(inputs, fileOf, localOf) {
   const keysOf = (records) => records.filter((input) => (input.id ?? null) !== null)
     .flatMap((input) => [fileOf(input), hardwareOf(input), ...(input.addresses ?? [])].filter(Boolean).map((place) => JSON.stringify([input.id, place])));
   const canJoin = (group) => {
-    const locals = new Set(group.flat().map(localOf).filter(Boolean));
-    const hardware = new Set([...group.flat(), ...locals].map(hardwareOf).filter(Boolean));
-    return locals.size <= 1 && hardware.size <= 1;
+    const records = group.flat();
+    const locals = [...new Set(records.map(localOf).filter(Boolean))];
+    const hardware = new Set([...records, ...locals].map(hardwareOf).filter(Boolean));
+    // An exported MAC address shows that the local devices without one that have its IP addresses are one device.
+    const isMatched = (local) => !local.mac && records.some((input) => normalizeMac(input.mac) && sharesAddress(local, input));
+    return hardware.size <= 1 && locals.filter((local) => !isMatched(local)).length + (locals.some(isMatched) ? 1 : 0) <= 1;
   };
   const groups = join(byMac, keysOf, canJoin);
   return new Map(groups.flatMap((records) => {
-    const group = { mac: records.map((input) => normalizeMac(input.mac)).find(Boolean) ?? null, addresses: [...new Set(records.flatMap((input) => input.addresses ?? []))], device: null };
+    const group = { mac: records.map((input) => normalizeMac(input.mac)).find(Boolean) ?? null, addresses: [...new Set(records.flatMap((input) => input.addresses ?? []))], device: null, records };
     return records.map((input) => [input, group]);
   }));
 }
@@ -301,11 +310,12 @@ function matchByAddress(localDevices, input, exportedDevices) {
 /**
  * Resolves the endpoints of controller links. An id that the same export
  * declares means that device. Otherwise it means a device of another export or a
- * local device. A link is dropped if this leads to several devices or to one
+ * local device, unless the export used it for one of its own before
+ * (`earlierIds`), which only composeCurrentSnapshot() can find. A link is dropped if this leads to several devices or to one
  * that could not be identified, and it stays unresolved if the scan found none.
  * `unresolvedEnds` then names the ends that still have the id of the export.
  */
-function resolveLinks(links, exported, devices, fileOf) {
+function resolveLinks(links, exported, devices, fileOf, earlierIds) {
   // The id that a scan generates from a MAC address means the device also if an export gives it another one.
   const deviceIds = new Map([...devices.filter((device) => device.mac).map((device) => [ownDeviceId(device), device.id]), ...devices.map((device) => [device.id, device.id])]);
   const exportedById = Map.groupBy(exported, (item) => item.id);
@@ -313,6 +323,7 @@ function resolveLinks(links, exported, devices, fileOf) {
     if ((id ?? null) === null) return null;
     const declared = exportedById.get(id) ?? [];
     const sameFile = declared.filter((item) => item.file === fileOf(link));
+    if (!sameFile.length && earlierIds.get(fileOf(link))?.has(id)) return undefined;
     const ids = new Set((sameFile.length ? sameFile : declared).map((item) => item.deviceId));
     if (!sameFile.length && deviceIds.has(id)) ids.add(deviceIds.get(id));
     return ids.size > 1 ? null : [...ids][0];
@@ -330,14 +341,15 @@ function resolveLinks(links, exported, devices, fileOf) {
     else resolved.push(known);
   }
   const connects = (link) => JSON.stringify([[link.source, link.target].sort(), link.layer, link.relation]);
-  const linksById = Map.groupBy([...resolved, ...unresolved], (link) => link.id);
-  const withOwnIds = (list) => list.map((link) => {
+  const linksById = Map.groupBy(resolved, (link) => link.id);
+  const linksWithOwnIds = resolved.map((link) => {
     const sameId = linksById.get(link.id);
     if (!sameId.some((other) => fileOf(other) !== fileOf(link) && connects(other) !== connects(link))) return link;
     // Files that report the same connection share the id.
     return { ...link, id: linkIdInFile(link, fileOf(sameId.find((other) => connects(other) === connects(link)))) };
   });
-  return { resolved: withOwnIds(resolved), unresolved: withOwnIds(unresolved) };
+  // What the others connect is known only when composeCurrentSnapshot() has found their devices.
+  return { resolved: linksWithOwnIds, unresolved };
 }
 
 function applySnmp(snapshot, observations) {
