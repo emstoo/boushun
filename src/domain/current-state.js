@@ -312,7 +312,7 @@ function mergeDevices(snapshots, withExports, isUnconfirmed, exportedIdsIn) {
   const currentIds = new Map();
   const unconfirmed = new Set();
   // The addresses and exported ids of each device, also if it got them from another scan. An IP address alone gives it
-  // neither the exported ids nor the `ownMac` of another scan.
+  // neither the exported ids nor the `ownMac` and `ownEui64` of another scan.
   const origins = new Map();
   for (const [index, snapshot] of snapshots.entries()) {
     const ids = new Map();
@@ -324,7 +324,7 @@ function mergeDevices(snapshots, withExports, isUnconfirmed, exportedIdsIn) {
     const certainOnes = [];
     const records = (snapshot.devices ?? []).map((stored) => {
       const mac = normalizeMac(stored.mac);
-      return { stored, candidate: { ...stored, retrievedAt: snapshot.observedAt }, origin: { ownMac: mac, mac, eui64: stored.eui64, exportKeys: (exportedIds.get(stored) ?? []).map(({ file, id }) => exportKey(file, id)) } };
+      return { stored, candidate: { ...stored, retrievedAt: snapshot.observedAt }, origin: { ownMac: mac, ownEui64: stored.eui64, mac, eui64: stored.eui64, exportKeys: (exportedIds.get(stored) ?? []).map(({ file, id }) => exportKey(file, id)) } };
     });
     for (const { stored } of records) if (isUnconfirmed(snapshot, stored, newer)) unconfirmed.add(stored);
     const isGone = (stored) => !withExports.has(snapshot) && unconfirmed.has(stored);
@@ -339,23 +339,38 @@ function mergeDevices(snapshots, withExports, isUnconfirmed, exportedIdsIn) {
       if (!present.length) return others.some((left) => others.some(isOther(left))) ? others : [];
       return present.some((left) => present.some(isOther(left))) ? others : others.filter((left) => present.some(isOther(left)));
     }));
-    // A MAC address from another scan is not certain if this scan has it at a device with another EUI-64 address, or if a
-    // separate device matches too.
+    // A MAC or EUI-64 address from another scan is not certain if this scan has it at a device with another address of the
+    // other kind, or if a separate device matches too.
     const refuted = new Set(claims.flatMap(([device, found]) => {
-      const known = origins.get(device);
-      if (!known.ownMac || normalizeMac(device.mac)) return [];
-      const sameMac = found.filter(({ origin }) => origin.mac === known.ownMac);
-      return sameMac.length < found.length || sameMac.some(({ origin }) => haveDifferentHardware(origin, known)) ? sameMac : [];
+      const known = origins.get(device), mac = normalizeMac(device.mac);
+      const isDerived = ({ origin }) => !(mac && origin.mac === mac) && !(device.eui64 && origin.eui64 === device.eui64)
+        && Boolean(origin.mac && origin.mac === known.ownMac || origin.eui64 && origin.eui64 === known.ownEui64);
+      const derived = found.filter(isDerived);
+      return derived.length < found.length || derived.some(({ origin }) => haveDifferentHardware(origin, known)) ? derived : [];
     }));
-    for (const record of refuted) origins.set(matches.get(record), { ...origins.get(matches.get(record)), ownMac: null });
+    for (const device of new Set([...refuted].map((record) => matches.get(record)))) {
+      const mac = normalizeMac(device.mac), { eui64 } = device;
+      origins.set(device, { ...origins.get(device), ownMac: mac, ownEui64: eui64, mac, eui64 });
+    }
     const isCertain = (record) => Boolean(matches.get(record)) && !ambiguous.has(record) && !refuted.has(record);
+    // The other ones can only have the IP address of a newer device. Nothing shows which one of several with it is meant.
     const byAddress = Map.groupBy(records.filter(({ stored }) => !isGone(stored)).flatMap((record) => (record.stored.addresses ?? []).map((address) => ({ address, record }))), ({ address }) => address);
-    // A device that shares only the IP address does not come before the one that is certain.
+    const isContested = (record, address) => byAddress.get(address).some((other) => other.record !== record && !(record.origin.mac && other.record.origin.mac === record.origin.mac));
+    // This scan had a certain device at another IP address, so a device with a hardware address is not the same one.
+    const elsewhere = new Set(records.filter((record) => isCertain(record) && record.stored.addresses?.length).map((record) => matches.get(record)));
+    const sameAddress = new Map(records.filter((record) => index > 0 && !isCertain(record) && !ambiguous.has(record) && !isGone(record.stored)).flatMap((record) => {
+      const { candidate, origin } = record;
+      const [found, ...others] = newer.filter((item) => sharesAddress(item, candidate) && !haveDifferentHardware(origins.get(item.device), origin));
+      if (!found || others.length || candidate.addresses.some((address) => found.addresses.includes(address) && isContested(record, address))) return [];
+      return (origin.mac || origin.eui64) && elsewhere.has(found.device) ? [] : [[record, found.device]];
+    }));
+    for (const found of Map.groupBy(sameAddress.keys(), (record) => sameAddress.get(record)).values()) {
+      if (found.some((left) => found.some((right) => haveDifferentHardware(left.origin, right.origin)))) for (const record of found) sameAddress.delete(record);
+    }
     for (const record of [...records.filter(isCertain), ...records.filter((item) => !isCertain(item))]) {
       const { stored, candidate, origin } = record;
-      const isContested = (address) => ambiguous.has(record) || byAddress.get(address).some((other) => other.record !== record && !(origin.mac && other.record.origin.mac === origin.mac));
       const identified = ambiguous.has(record) || refuted.has(record) ? null : identifyDevice(devices, newer, candidate, origins, origin);
-      const { device, certain } = index === 0 ? addDevice(devices, candidate, origins, origin) : mergeDevice(devices, newer, candidate, origins, origin, identified, isGone(stored), isContested);
+      const { device, certain } = index === 0 ? addDevice(devices, candidate, origins, origin) : mergeDevice(devices, newer, candidate, origins, origin, identified, isGone(stored), sameAddress.get(record));
       if (!device) {
         gone.push(stored);
         continue;
@@ -365,10 +380,10 @@ function mergeDevices(snapshots, withExports, isUnconfirmed, exportedIdsIn) {
       // Releases up to v0.2.1 could store different devices with the same id.
       ids.set(candidate.id, !ids.has(candidate.id) || ids.get(candidate.id) === id ? id : null);
     }
-    // The order of the devices of this scan does not matter if they get its exported ids and MAC addresses only now.
-    for (const [device, { mac, exportKeys }] of certainOnes) {
+    // The order of the devices of this scan does not matter if they get its exported ids and addresses only now.
+    for (const [device, { mac, eui64, exportKeys }] of certainOnes) {
       const known = origins.get(device);
-      origins.set(device, { ...known, ownMac: known.ownMac ?? mac, exportKeys: unique([...known.exportKeys, ...exportKeys]) });
+      origins.set(device, { ...known, ownMac: known.ownMac ?? mac, ownEui64: known.ownEui64 ?? eui64, exportKeys: unique([...known.exportKeys, ...exportKeys]) });
     }
     // The current state does not contain these devices. Another record with the same id shows which one it meant only if it can be the same device.
     for (const stored of gone) {
@@ -415,26 +430,20 @@ function identifyDevice(devices, newer, candidate, origins, origin) {
   const sameExportedId = isOnlyExported(candidate) ? newer.filter(({ device }) => isOnlyExported(device) && sharesExport(device) && canHaveId(device)) : [];
   if (sameExportedId.length) return only(sameExportedId);
   // A scan can store several devices with one EUI-64 address, because exports give them different ids.
-  return candidate.eui64 ? only(newer.filter(({ device }) => device.eui64 === candidate.eui64 && isPossible(device))) : undefined;
+  return candidate.eui64 ? only(newer.filter(({ device }) => origins.get(device).ownEui64 === candidate.eui64 && isPossible(device))) : undefined;
 }
 
 /**
- * Adds a device of an earlier scan to the `identified` one, to the only one with
- * its IP address, or as a device of its own. Only the devices in `newer` are matched by IP address, because the
- * scan itself kept its devices separate, and only if no other one is possible.
+ * Adds a device of an earlier scan to the `identified` one, to the one that has
+ * its IP address now (`sameAddress`), or as a device of its own.
  */
-function mergeDevice(devices, newer, candidate, origins, origin, identified, isGone, isContested) {
+function mergeDevice(devices, newer, candidate, origins, origin, identified, isGone, sameAddress) {
   const self = devices.find((device) => device.id === "device:self");
   if (candidate.id === "device:self") return { device: self, certain: Boolean(self) };
   if (!identified && isGone) return {};
-  const findByAddress = () => {
-    const found = newer.filter((item) => sharesAddress(item, candidate) && !haveDifferentHardware(origins.get(item.device), origin));
-    const isOnlyOne = found.length === 1 && !candidate.addresses.some((address) => found[0].addresses.includes(address) && isContested(address));
-    return isOnlyOne ? found[0].device : null;
-  };
   const current = identified
     ?? (origin.mac ? devices.find((device) => origins.get(device).mac === origin.mac && !haveDifferentHardware(origins.get(device), origin)) : null)
-    ?? findByAddress();
+    ?? (sameAddress && !haveDifferentHardware(origins.get(sameAddress), origin) ? sameAddress : null);
   const certain = Boolean(identified);
   if (current && current === self) return { device: self, certain };
   if (!current) {

@@ -562,7 +562,7 @@ test("[INV-04, EXT-06, EXT-14] an IP address that two devices of a scan had conn
   const deep = (...devices) => snapshot("1", "deep", { devices: [sw, ...devices], explicitLinks: [uplink("switch", "second", { id: "link:fdb", label: "fdb" })] });
   for (const now of [device("first", 21, 20), device("now", null, 20)]) for (const order of [[first, second], [second, first]]) {
     const state = composeCurrentSnapshot([deep(...order), withUnresolved(snapshot("2", "passive", { devices: [sw, now] }))]);
-    assert.equal(state.devices.find(({ id }) => id === "device:second")?.name, "Second");
+    assert.deepEqual(state.devices.map(({ id, name }) => [id, name ?? null]).filter(([, name]) => name).sort(), [["device:first", "First"], ["device:second", "Second"]]);
     assert.deepEqual(state.explicitLinks.map(({ target }) => target), ["device:second"]);
   }
 });
@@ -590,6 +590,30 @@ test("[INV-04, EXT-06, EXT-14] a MAC address of the newest scan decides, whateve
   }
 });
 
+test("[INV-04, EXT-06, EXT-14] two records of a scan that exports now show as one device keep their links, also with one hardware address", () => {
+  const files = ["/a.json", "/b.json"], evidence = files.map((source) => ({ id: `evidence:${source}`, type: "controller-export", source }));
+  const idsOf = (...names) => files.map((file, index) => ({ file, ids: [{ id: "x", deviceId: `device:${names[index]}` }] }));
+  const now = { ...withUnresolved(snapshot("2", "passive", { evidence, devices: [device("switch", 10, 10), { ...device("x", null, 20, 30), source: "controller-export", evidenceIds: evidence.map(({ id }) => id) }] })), exportedIds: idsOf("x", "x") };
+  for (const hardware of [{ mac: "02:00:00:00:00:21" }, { eui64: "00124b0001234567" }]) {
+    const devices = [device("switch", 10, 10), { ...device("one", null, 20), ...hardware }, device("two", null, 30)];
+    const deep = snapshot("1", "deep", { evidence, devices, exportedIds: idsOf("one", "two"), explicitLinks: ["one", "two"].map((name) => uplink("switch", name, { id: `link:${name}`, label: name })) });
+    const state = composeCurrentSnapshot([withUnresolved(deep), now]);
+    assert.deepEqual(state.explicitLinks.map(({ label, target }) => [label, target]), [["one", "device:x"], ["two", "device:x"]]);
+  }
+});
+
+test("[INV-04, EXT-06, EXT-14] a hardware address that a scan gave an exported device does not connect one that was separate before", () => {
+  const evidence = [{ id: "evidence:a", type: "controller-export", source: "/a.json" }];
+  const x = { ...device("x", null, 20), source: "controller-export", evidenceIds: ["evidence:a"] };
+  const scan = (id, profile, devices, extra = {}) => withUnresolved(snapshot(id, profile, { evidence, devices: [device("switch", 10, 10), ...devices], exportedIds: [{ file: "/a.json", ids: [{ id: "x", deviceId: "device:x" }] }], ...extra }));
+  for (const hardware of [{ mac: "02:00:00:00:00:21" }, { eui64: "00124b0001234567" }]) {
+    const deep = scan("1", "deep", [{ ...device("one", null, 30), ...hardware }, x], { explicitLinks: [uplink("switch", "one", { id: "link:one" })] });
+    const state = composeCurrentSnapshot([deep, scan("2", "standard", [{ ...x, ...hardware }], { scan: { method: "icmp-echo", cidr: "192.168.50.0/24", responses: [], probes: [] } }), scan("3", "passive", [x])]);
+    assert.deepEqual(state.devices.map(({ id }) => id).sort(), ["device:one", "device:switch", "device:x"]);
+    assert.deepEqual(state.explicitLinks.map(({ target }) => target), ["device:one"]);
+  }
+});
+
 test("[INV-04] an EUI-64 address of an earlier scan keeps older devices with another one separate", () => {
   const hub = (id, last, name) => ({ ...device(id, null, 20), name, ...(last ? { eui64: `00124b00012345${last}` } : {}) });
   const state = composeCurrentSnapshot([snapshot("1", "deep", { devices: [hub("a", 67, "A")] }), snapshot("2", "standard", { devices: [hub("b", 68, "B")], scan: { method: "icmp-echo", cidr: "192.168.50.0/24", responsive: [] } }), withUnresolved(snapshot("3", "passive", { devices: [hub("c", null, null)] }))]);
@@ -604,6 +628,21 @@ test("[INV-04, EXT-06, EXT-14] a device that could be several newer ones with it
     const state = composeCurrentSnapshot([deep, withUnresolved(snapshot("2", "passive", { devices: [sw, ...order] }))]);
     assert.deepEqual(state.devices.map(({ id, name }) => [id, name ?? null]).sort(), [["device:known", "Known"], ["device:one", null], ["device:switch", null], ["device:two", null]]);
     assert.deepEqual(state.explicitLinks.map(({ target }) => target), ["device:known"]);
+  }
+  // One newer device has the addresses of two earlier ones.
+  const pair = ["one", "two"].map((name, index) => ({ ...device(name, 21 + index, 20 + index), name }));
+  const three = [...pair, { ...device("three", null, 22), name: "three" }];
+  for (const order of [three, three.toReversed()]) {
+    const before = snapshot("1", "deep", { devices: [sw, ...order], explicitLinks: three.map(({ name }) => uplink("switch", name, { id: `link:${name}`, label: name })) });
+    const state = composeCurrentSnapshot([before, withUnresolved(snapshot("2", "passive", { devices: [sw, { ...device("both", null, 20, 21, 22), source: "controller-export" }] }))]);
+    assert.deepEqual(state.explicitLinks.map(({ target }) => target), ["device:one", "device:two", "device:three"]);
+    assert.equal(state.devices.find(({ id }) => id === "device:both").name ?? null, null);
+  }
+  // Each of the two earlier devices shares an address with one that the other one can be too.
+  for (const order of [pair, pair.toReversed()]) {
+    const now = [{ ...device("wide", null, 20, 21), source: "controller-export" }, { ...device("narrow", null, 20), source: "controller-export" }];
+    const state = composeCurrentSnapshot([snapshot("1", "deep", { devices: [sw, ...order] }), withUnresolved(snapshot("2", "passive", { devices: [sw, ...now] }))]);
+    assert.deepEqual(state.devices.map(({ id, name }) => [id, name ?? null]).sort(), [["device:narrow", null], ["device:one", "one"], ["device:switch", null], ["device:wide", "two"]]);
   }
   // Only one device has the address now.
   const single = composeCurrentSnapshot([deep, withUnresolved(snapshot("2", "passive", { devices: [sw, exported[0]] }))]);

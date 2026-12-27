@@ -73,7 +73,8 @@ export function earlierIds(snapshots = []) {
   const found = snapshots.filter(Boolean).flatMap((snapshot) => {
     const items = exportedIdsOf(snapshot).filter(({ device }) => device !== undefined);
     return [...Map.groupBy(items, ({ id }) => id).values()].flatMap((same) => {
-      const files = new Set(same.map(({ file }) => file)), isShared = new Set(same.map(({ device }) => device).filter(Boolean)).size > 1;
+      // A device that is not certain counts as its own one.
+      const files = new Set(same.map(({ file }) => file)), isShared = new Set(same.map(({ device }) => device ?? {})).size > 1;
       return same.map((item) => ({ ...item, files, isShared }));
     });
   });
