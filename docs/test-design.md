@@ -2,7 +2,7 @@
 
 ## 1. Purpose and Design Approach
 
-This document derives required test coverage for Boushun 0.2.2 from product behavior, public APIs, configuration, data model, user interface, and operational constraints, rather than treating existing tests as the specification. The functional scenarios define the required behavior; Section 8 records the current execution paths, CI checks, and validation boundaries.
+This document derives required test coverage for Boushun 0.2.3 from product behavior, public APIs, configuration, data model, user interface, and operational constraints, rather than treating existing tests as the specification. The functional scenarios define the required behavior; Section 8 records the current execution paths, CI checks, and validation boundaries.
 
 The design is based on the feature, API, configuration, and operations references in `docs/`, `README.md`, `SECURITY.md`, `package.json`, `compose.yaml`, `Dockerfile`, `config/snmp-targets.example.json`, the build/maintenance scripts, and the production implementation under `src/`. Expected results are expressed as externally observable behavior, persisted-data invariants, and external-system boundaries rather than internal function placement.
 

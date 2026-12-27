@@ -1,6 +1,6 @@
 {
   "name": "boushun-network-map",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "type": "module",
   "description": "Local-first, evidence-backed LAN inventory and topology map",
