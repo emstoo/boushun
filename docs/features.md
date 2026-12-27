@@ -11,7 +11,7 @@ Boushun 0.2.3 provides:
 - Deep discovery with mDNS, SSDP, and read-only SNMPv3 collection of system, IF-MIB, LLDP-MIB, and BRIDGE-MIB/FDB data.
 - Physical, Logical, and Services map views with confidence and layer filtering.
 - Evidence-only Physical links with a separate unplaced-device tray, and an external-path-first Services view with ClusterIP-only services collapsed.
-- View-specific automatic layouts and independently pinned positions for Physical, Logical, and Services views; automatically placed cards keep clear of pinned ones, and **Reset layout** removes only the pins of the shown view, and pins without a view name from old databases for the devices that it shows.
+- View-specific automatic layouts and independently pinned positions for Physical, Logical, and Services views; automatically placed cards keep clear of pinned ones. **Reset layout** removes only the pins of the shown view. It also removes pins without a view name, which old databases can contain, for the devices in that view.
 - Collector health, per-interface map/identity/scan controls, aggregated evidence, and arbitrary snapshot comparison.
 - Separate retrieval, source observation, and direct response times. Confirmation belongs to an address and method; rereading cached data does not renew it. Result views describe the last completed checks, not continuous online status.
 - Identity review for suspicious shared-MAC/many-address groupings, conflicted confidence, non-destructive naming suggestions, and an audited recommended split action.

@@ -356,18 +356,22 @@ test("[UI-10, TOP-18] a refresh from before a save shows the layout of a databas
   const { held, release } = hold();
   let requests = 0;
   await page.route("**/api/state", async (route) => {
+    const response = await route.fetch();
     requests += 1;
     await held;
-    await route.continue();
+    await route.fulfill({ response });
   });
   const refreshed = refreshSources(page);
   await expect.poll(() => requests).toBe(1);
   await dragCard(scanner);
-  await expect.poll(async () => Object.keys(await savedLayout(page))).toEqual(["logical:device:self"]);
+  await page.locator("#reset-layout").evaluate((element) => element.click());
+  // The message shows that the page has handled the answers of both saves.
+  await expect(page.locator("#toast")).toHaveText("Automatic layout restored.");
   await page.request.post(`${demo.baseURL}/api/database/import`, { data: { confirmation: "IMPORT", database } });
   release();
   await refreshed;
   await expect(storage).toHaveAttribute("transform", "translate(700 300)");
+  expect(requests).toBe(2);
   await dragCard(scanner);
   await expect.poll(async () => Object.keys(await savedLayout(page)).sort()).toEqual(["logical:device:nas", "logical:device:self"]);
 });
