@@ -388,11 +388,15 @@ function edgePath(source, target) {
 function startDrag(event, id, positions) {
   if (event.button !== 0) return;
   event.stopPropagation();
-  // A second finger must not replace the card that is being dragged.
-  if (state.drag) return;
+  if (state.drag) {
+    // Ignore a second finger. The same pointer can only press again if its release was lost, so end that drag.
+    if (event.pointerId === state.drag.pointerId) cancelDrag();
+    return;
+  }
   const point = worldGraphPoint(event);
   state.drag = {
     id,
+    pointerId: event.pointerId,
     positions,
     offsetX: point.x - positions[id].x,
     offsetY: point.y - positions[id].y,
@@ -402,11 +406,11 @@ function startDrag(event, id, positions) {
   };
   window.addEventListener("pointermove", dragMove);
   window.addEventListener("pointerup", dragEnd);
-  window.addEventListener("pointercancel", cancelDrag);
+  window.addEventListener("pointercancel", dragInterrupted);
 }
 
 function dragMove(event) {
-  if (!state.drag) return;
+  if (event.pointerId !== state.drag.pointerId) return;
   // A click with a slightly moving pointer must not pin the card. A refresh can change the graph coordinates, so compare the position on the screen.
   if (!state.drag.moved && Math.hypot(event.clientX - state.drag.startX, event.clientY - state.drag.startY) <= 3) return;
   state.drag.moved = true;
@@ -422,13 +426,18 @@ function dragMove(event) {
 function cancelDrag() {
   window.removeEventListener("pointermove", dragMove);
   window.removeEventListener("pointerup", dragEnd);
-  window.removeEventListener("pointercancel", cancelDrag);
+  window.removeEventListener("pointercancel", dragInterrupted);
   const moved = state.drag?.moved;
   state.drag = null;
   if (moved) renderGraph();
 }
 
-async function dragEnd() {
+function dragInterrupted(event) {
+  if (event.pointerId === state.drag.pointerId) cancelDrag();
+}
+
+async function dragEnd(event) {
+  if (event.pointerId !== state.drag.pointerId) return;
   const { id, moved, positions } = state.drag;
   // A refresh during the drag replaces state.positions, so the pin is set at the end.
   if (moved) state.positions[`${state.view}:${id}`] = positions[id];

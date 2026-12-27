@@ -103,13 +103,13 @@ function placeRanked(nodes, ranks, width, height, maxColumns, pins) {
   const isFree = (cell) => !pinned.some((pin) =>
     Math.abs(pin.x - cell.x) < width + PIN_CLEARANCE && Math.abs(pin.y - cell.y) < height + PIN_CLEARANCE);
   const rowStart = (columns) => Math.max(40, (Math.max(980, columns * xGap) - columns * xGap) / 2 + 16);
-  const rowEnd = rowStart(maxColumns) + maxColumns * xGap;
   for (const [, group] of [...groups.entries()].sort(([a], [b]) => a - b)) {
-    // A short group is centered, so its only row has more cells on both sides.
+    // A short group is centered, so its only row has more cells on both sides, one less than a full row if they are not in line with it.
     const columns = Math.min(maxColumns, group.length);
-    const cellsBefore = Math.floor((rowStart(columns) - rowStart(maxColumns)) / xGap);
+    const shift = (rowStart(columns) - rowStart(maxColumns)) / xGap;
+    const cellsBefore = Math.floor(shift);
     const startX = rowStart(columns) - cellsBefore * xGap;
-    const cellsPerRow = Math.max(cellsBefore + columns, Math.floor((rowEnd - startX) / xGap));
+    const cellsPerRow = maxColumns + cellsBefore - Math.ceil(shift);
     const cellAt = (index) => ({ x: startX + (index % cellsPerRow) * xGap, y: y + Math.floor(index / cellsPerRow) * yGap });
     const displaced = [];
     const freeCells = [];

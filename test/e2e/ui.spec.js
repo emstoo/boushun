@@ -216,8 +216,8 @@ test("[UI-10, TOP-17] a card under a dragged card stays until the drop and then 
 test("[UI-10, TOP-13] a refresh during a drag keeps the drop position, and a click or a view change pins nothing", async ({ page }) => {
   await openDemo(page);
   const node = page.locator(".graph-node", { hasText: "storage.demo.test" });
-  const send = (type, x, y) => page.evaluate(([name, clientX, clientY]) =>
-    window.dispatchEvent(new PointerEvent(name, { bubbles: true, button: 0, clientX, clientY })), [type, x, y]);
+  const send = (type, x, y, pointerId = 0) => page.evaluate(([name, clientX, clientY, id]) =>
+    window.dispatchEvent(new PointerEvent(name, { bubbles: true, button: 0, clientX, clientY, pointerId: id })), [type, x, y, pointerId]);
   const layout = async () => (await (await page.request.get(`${demo.baseURL}/api/state`)).json()).layout;
   const refresh = async () => {
     await expect(page.locator("#passive-scan")).toBeEnabled();
@@ -261,10 +261,15 @@ test("[UI-10, TOP-13] a refresh during a drag keeps the drop position, and a cli
   await page.getByRole("button", { name: "Reset layout" }).click();
   await expect.poll(layout).toEqual({});
 
-  // A second finger on another card ends the drag of the first one, but does not discard it.
+  // A second finger on another card changes nothing.
   await node.dispatchEvent("pointerdown", { button: 0, clientX: box.x + 20, clientY: box.y + 20 });
   await send("pointermove", box.x + 60, box.y + 160);
-  await page.locator(".graph-node.role-scanner").dispatchEvent("pointerdown", { button: 0, clientX: 5, clientY: 5 });
+  await page.locator(".graph-node.role-scanner").dispatchEvent("pointerdown", { button: 0, clientX: 5, clientY: 5, pointerId: 2 });
+  await send("pointermove", 50, 50, 2);
+  await send("pointercancel", 50, 50, 2);
+  await send("pointerup", 50, 50, 2);
+  await expect(node).toHaveAttribute("transform", dragged);
+  expect(await layout()).toEqual({});
   await send("pointerup", box.x + 60, box.y + 160);
   await expect.poll(layout).toEqual({ "logical:device:nas": { x, y } });
   await page.getByRole("button", { name: "Reset layout" }).click();
@@ -273,6 +278,8 @@ test("[UI-10, TOP-13] a refresh during a drag keeps the drop position, and a cli
   for (const interrupt of [
     () => send("pointercancel", box.x + 60, box.y + 160),
     () => page.locator("#reset-layout").evaluate((element) => element.click()),
+    // The release was lost, and the same pointer presses another card.
+    () => page.locator(".graph-node.role-scanner").dispatchEvent("pointerdown", { button: 0, clientX: 5, clientY: 5 }),
   ]) {
     await node.dispatchEvent("pointerdown", { button: 0, clientX: box.x + 20, clientY: box.y + 20 });
     await send("pointermove", box.x + 60, box.y + 160);

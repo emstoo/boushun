@@ -134,6 +134,15 @@ test("[TOP-12] five cards stay in one row with a fractional card width", () => {
   assert.deepEqual(new Set(Object.values(positions).map(({ y }) => y)), new Set([42]));
 });
 
+test("[TOP-17] a group of four uses the fifth cell of its row, also with a fractional card width", () => {
+  const ranked = [{ id: "gateway", role: "gateway", label: "Gateway" }, ...["a", "b", "c", "d"].map((id) => ({ id, role: "host", label: id }))];
+  for (const nodeWidth of [216, 216.015]) {
+    const automatic = computeTopologyLayout(ranked, [], "logical", {}, { nodeWidth });
+    const { d } = computeTopologyLayout(ranked, [], "logical", { "logical:gateway": automatic.d }, { nodeWidth });
+    assert.deepEqual([Math.round(d.x), d.y], [1032, automatic.d.y]);
+  }
+});
+
 test("[TOP-17] a covered card moves below its row if the pins fill it, and later ranks move down", () => {
   const pinned = Array.from({ length: 6 }, (_, index) => ({ id: `pin-${index}`, role: "host", label: `Pin ${index}` }));
   const ranked = [{ id: "gateway", role: "gateway", label: "Gateway" }, ...pinned, { id: "host", role: "host", label: "Zebra" }];
