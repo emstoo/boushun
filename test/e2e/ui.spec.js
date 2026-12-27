@@ -306,10 +306,15 @@ test("[UI-10, TOP-18] a card dropped while another one is being saved survives a
   await expect.poll(async () => Object.keys(await savedLayout(page)).sort()).toEqual(["logical:device:nas", "logical:device:self"]);
 });
 
+function hold() {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  return { held, release };
+}
+
 for (const fails of [false, true]) test(`[UI-10, TOP-18] an outdated refresh during a save that ${fails ? "fails" : "succeeds"} does not remove other pins`, async ({ page }) => {
   await openDemo(page);
-  const [storage, scanner] = [page.locator(".graph-node", { hasText: "storage.demo.test" }), page.locator(".graph-node.role-scanner")];
-  const hold = () => { let release; const held = new Promise((resolve) => { release = resolve; }); return { held, release }; };
+  const [storage, scanner, gateway] = [page.locator(".graph-node", { hasText: "storage.demo.test" }), page.locator(".graph-node.role-scanner"), page.locator(".graph-node.role-gateway")];
   const [refresh, save] = [hold(), hold()];
   let outdated = false, saves = 0;
   await page.route("**/api/state", async (route) => {
@@ -331,15 +336,41 @@ for (const fails of [false, true]) test(`[UI-10, TOP-18] an outdated refresh dur
   await dragCard(storage);
   await dragCard(scanner);
   await expect.poll(() => saves).toBe(2);
-  const pinned = await Promise.all([storage, scanner].map((card) => card.getAttribute("transform")));
   refresh.release();
   await refreshed;
+  await dragCard(gateway);
+  const pinned = await Promise.all([storage, scanner, gateway].map((card) => card.getAttribute("transform")));
   save.release();
-  if (fails) await expect(page.locator("#toast")).toHaveText("Layout was not saved: disk full");
-  await expect(storage).toHaveAttribute("transform", pinned[0]);
+  await expect.poll(() => saves).toBe(3);
   await expect(scanner).toHaveAttribute("transform", fails ? before : pinned[1]);
-  await dragCard(scanner);
-  await expect.poll(async () => Object.keys(await savedLayout(page)).sort()).toEqual(["logical:device:nas", "logical:device:self"]);
+  await expect.poll(async () => Object.entries(await savedLayout(page)).map(([key, { x, y }]) => `${key} translate(${x} ${y})`).sort()).toEqual([
+    `logical:device:nas ${pinned[0]}`, `logical:device:router ${pinned[2]}`, ...(fails ? [] : [`logical:device:self ${pinned[1]}`])]);
+  await expect(storage).toHaveAttribute("transform", pinned[0]);
+});
+
+test("[UI-10, TOP-18] an outdated refresh does not replace the state of a later one", async ({ page }) => {
+  await openDemo(page);
+  const node = page.locator(".graph-node", { hasText: "storage.demo.test" });
+  const database = await (await page.request.get(`${demo.baseURL}/api/database/export`)).json();
+  database.state.layout = { "logical:device:nas": { x: 700, y: 300 } };
+  const { held, release } = hold();
+  let requests = 0;
+  await page.route("**/api/state", async (route) => {
+    requests += 1;
+    const isFirst = requests === 1;
+    const response = await route.fetch();
+    if (isFirst) await held;
+    await route.fulfill({ response });
+  });
+  await page.locator("#passive-scan").evaluate((element) => element.click());
+  await expect.poll(() => requests).toBe(1);
+  await page.request.post(`${demo.baseURL}/api/database/import`, { data: { confirmation: "IMPORT", database } });
+  await page.locator('[aria-label="Scan eth0"]').evaluate((element) => element.click());
+  await expect(node).toHaveAttribute("transform", "translate(700 300)");
+  release();
+  await expect(page.locator("#passive-scan")).toBeEnabled();
+  await expect(node).toHaveAttribute("transform", "translate(700 300)");
+  expect(requests).toBe(2);
 });
 
 test("[UI-10, TOP-18] a failed reset does not bring back the pins of a later one", async ({ page }) => {
