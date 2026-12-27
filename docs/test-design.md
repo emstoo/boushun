@@ -270,7 +270,7 @@ Fixtures include an unchanged STALE neighbor, REACHABLE/PERMANENT/NOARP entries,
 | DB-05 | P1 | Read v1 state, or state with numeric controller ids | Normalize to the v2 read model and safely write version 2 on the next mutation; a device with a numeric id stays the same device after the next collection |
 | DB-06 | P0 | Export the database | Include format, schema, exportedAt, and complete state in a re-importable document, including snapshots that contain numeric controller names or ids |
 | DB-07 | P0 | Preview import of wrapper/raw-v1/raw-v2 data | Validate and summarize without modifying state or creating a backup |
-| DB-08 | P0 | Import malformed JSON, non-object data, unknown versions, bad types in any stored field that a view reads, or excess snapshots | Reject with the location of the invalid value and preserve existing state; an accepted import never breaks an endpoint that reads it or the web app |
+| DB-08 | P0 | Import malformed JSON, non-object data, unknown versions, bad types in any stored field that a view reads, excess snapshots, or extreme nesting | Reject with the location of the invalid value and preserve existing state; an accepted import never breaks an endpoint that reads it or the web app |
 | DB-09 | P0 | Send an import body over 25 MiB | Reject without adopting the body or changing state |
 | DB-10 | P0 | Use incorrect confirmation or import/reset during an active scan | Reject without changing backup or state |
 | DB-11 | P0 | Import or reset successfully | Write a complete 0600 pre-change backup, then replace state atomically |
@@ -288,8 +288,8 @@ The HTTP endpoint and response-header requirements here apply to the local Boush
 | API-01 | P0 | Request `/api/health` and `/api/state` | Return consistent status, active scan, Current projection, topologies, source health, presence, and settings |
 | API-02 | P1 | List/view/compare history | Return summaries and as-of projections; missing IDs return not-found |
 | API-03 | P1 | Exercise valid/invalid methods, paths, and bodies for every mutation endpoint | Return documented status/error JSON and perform no unintended mutation |
-| API-04 | P0 | Send malformed JSON or a normal API body over 64 KiB | Return a client error while keeping the process and state healthy |
-| API-05 | P0 | Store/collector returns ENOENT, EACCES, EPERM, or a long error | Suppress sensitive paths/details and return bounded safe error text |
+| API-04 | P0 | Send malformed JSON, values of the wrong type, an invalid URL, or a normal API body over 64 KiB | Return a client error while keeping the process and state healthy |
+| API-05 | P0 | Store/collector returns ENOENT, EACCES, EPERM, or a long error, or a response cannot be serialized | Suppress sensitive paths/details and return bounded safe error text; never leave a response open |
 | API-06 | P0 | Request API, static, not-found, and error responses | Always apply nosniff, frame denial, no-referrer, and strict CSP headers |
 | API-07 | P0 | Bind to loopback and non-loopback addresses | Loopback starts normally; every non-loopback address is rejected before the store or collector is initialized |
 | API-08 | P0 | Download every export type | Use appropriate cache control, content type, content disposition, and filename |

@@ -48,6 +48,7 @@ export function resolveTcpServicePorts(presetId, customPorts, snapshot = null) {
 
 export function parseCustomPorts(input) {
   if (input === undefined || input === null || input === "") return [];
+  if (![input].flat().every((item) => ["string", "number"].includes(typeof item))) throw validationError("Custom TCP ports must be text");
   if (String(input).length > 1_000) throw validationError("Custom TCP port input is too long");
   const tokens = Array.isArray(input) ? input.map(String) : String(input).split(",");
   const ports = [];

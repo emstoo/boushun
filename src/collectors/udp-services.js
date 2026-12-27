@@ -52,6 +52,7 @@ export function resolveUdpServicePorts(presetId, customPorts) {
 
 export function parseCustomUdpPorts(input) {
   if (input === undefined || input === null || input === "") return [];
+  if (![input].flat().every((item) => ["string", "number"].includes(typeof item))) throw validationError("Custom UDP ports must be text");
   if (String(input).length > 1_000) throw validationError("Custom UDP port input is too long");
   const tokens = Array.isArray(input) ? input.map(String) : String(input).split(",");
   const ports = [];

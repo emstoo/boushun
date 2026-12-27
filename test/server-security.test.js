@@ -25,6 +25,63 @@ test("[API-06] security headers cover API, static, not-found, and error response
   }
 });
 
+test("[API-03, API-04] values of the wrong type and invalid URLs are client errors", async (t) => {
+  const { baseUrl, server, store } = await startServer(t);
+  const schedule = { protocol: "tcp", cidr: "192.168.50.0/24", preset: "lan-common", customPorts: "", intervalMinutes: 60 };
+  const { schedule: { id } } = await store.saveServiceSchedule(schedule);
+  const before = await store.read();
+  // JSON objects like this one cannot be converted to text or a number.
+  const unprintable = { toString: null };
+  const split = { sourceId: "device:nas", targetId: "device:other" };
+  const requests = [
+    ["POST", "/api/tcp-service-scan", { ...schedule, customPorts: unprintable }],
+    ["POST", "/api/udp-service-scan", { ...schedule, preset: "safe-common", customPorts: [unprintable] }],
+    ["POST", "/api/schedules", { ...schedule, customPorts: unprintable }],
+    ["POST", "/api/schedules", { ...schedule, intervalMinutes: unprintable }],
+    ["PATCH", `/api/schedules/${encodeURIComponent(id)}`, { intervalMinutes: unprintable }],
+    ...[5, "device:nas", {}, unprintable].flatMap((value) => [
+      ["POST", "/api/overrides/merge", { sourceIds: value }],
+      ["POST", "/api/overrides/split", { ...split, addresses: value }],
+    ]),
+    ["POST", "/api/database/import/preview", { version: 2, snapshots: [], unknown: "NESTED" }],
+    ["POST", "/api/database/import", { confirmation: "IMPORT", database: { version: 2, snapshots: [], unknown: "NESTED" } }],
+  ];
+  for (const [method, pathname, body] of requests) {
+    // JSON.stringify() cannot write such deep nesting either.
+    const text = JSON.stringify(body).replace('"NESTED"', "[".repeat(5_000) + "]".repeat(5_000));
+    const response = await fetch(`${baseUrl}${pathname}`, { method, headers: { "content-type": "application/json" }, body: text });
+    const { error } = await response.json();
+    assert.equal(response.status, 400, `${method} ${pathname} ${text.slice(0, 120)}: ${error}`);
+    assert.doesNotMatch(error, /is not a function|primitive value|call stack/);
+  }
+  for (const target of ["//", "http://["]) {
+    const status = await new Promise((resolve, reject) => {
+      httpRequest({ host: "127.0.0.1", port: server.address().port, path: target }, (response) => {
+        response.resume();
+        resolve(response.statusCode);
+      }).on("error", reject).end();
+    });
+    assert.equal(status, 400, target);
+  }
+  assert.deepEqual(await store.read(), before);
+});
+
+test("[API-05] a response that cannot be built ends with an error instead of staying open", async (t) => {
+  const { baseUrl, store } = await startServer(t);
+  const state = await store.read();
+  // JSON cannot represent a BigInt, so serializing the response fails.
+  const damaged = { ...state, settings: { ...state.settings, unserializable: 1n } };
+  store.read = async () => damaged;
+  store.exportDatabase = async () => ({ exportedAt: new Date(0).toISOString(), state: damaged });
+  for (const pathname of ["/api/settings", "/api/export", "/api/database/export"]) {
+    const response = await fetch(`${baseUrl}${pathname}`, { signal: AbortSignal.timeout(5_000) });
+    assert.equal(response.status, 500, pathname);
+    assert.equal(response.headers.get("content-disposition"), null);
+    assert.match((await response.json()).error, /BigInt/);
+  }
+  assert.equal((await fetch(`${baseUrl}/api/health`)).status, 200);
+});
+
 test("[API-04, DB-09] malformed and oversized bodies are rejected without changing state", async (t) => {
   const { baseUrl, directory } = await startServer(t);
   const before = await (await fetch(`${baseUrl}/api/database`)).json();
