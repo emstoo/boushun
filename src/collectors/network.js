@@ -1,7 +1,7 @@
 import path from "node:path";
 import { assertSafeScanCIDR, parseCIDR } from "../domain/ipv4.js";
 import { deviceIdInFile, exportLookup } from "../domain/controller-exports.js";
-import { deviceByAddress, haveDifferentHardware, ownDeviceId, sharesAddress, unusedDeviceId } from "../domain/device-match.js";
+import { deviceByAddress, haveDifferentHardware, isOtherDevice, ownDeviceId, sharesAddress, unusedDeviceId } from "../domain/device-match.js";
 import { haveDifferentMacs, haveSameMac, isUnknownMac, normalizeEui64, normalizeMac } from "../domain/mac.js";
 import { collectLinux } from "./linux.js";
 import { collectKubernetes } from "./kubernetes.js";
@@ -252,7 +252,6 @@ function groupByDevice(inputs, fileOf, localsOf) {
   const hardwareOf = ({ mac }) => normalizeMac(mac) ?? normalizeEui64(mac);
   // An EUI-64 address counts only together with the id.
   const keyOf = (input) => normalizeMac(input.mac) ?? (hardwareOf(input) && (input.id ?? null) !== null ? JSON.stringify([input.id, hardwareOf(input)]) : input);
-  const byMac = [...Map.groupBy(inputs, keyOf).values()];
   const placesOf = (records) => records.filter((input) => (input.id ?? null) !== null)
     .flatMap((input) => [fileOf(input) && `file:${fileOf(input)}`, hardwareOf(input), ...(input.addresses ?? [])].filter(Boolean).map((place) => ({ records, id: input.id, place })));
   const canJoin = (group) => {
@@ -265,6 +264,8 @@ function groupByDevice(inputs, fileOf, localsOf) {
     const isMatched = (local) => records.some((input) => normalizeMac(input.mac) && (local.mac ? haveSameMac(local, input) : sharesAddress(local, input)));
     return hasOneOfEach && locals.filter((local) => !isMatched(local)).length + (locals.some(isMatched) ? 1 : 0) <= 1;
   };
+  // Local collection can show that records with one id and EUI-64 address are several devices.
+  const byMac = [...Map.groupBy(inputs, keyOf).values()].flatMap((records) => normalizeMac(records[0].mac) || canJoin(records) ? [records] : records.map((input) => [input]));
   // If an id means several devices, a record without an address of the hardware still belongs to the only one that it is
   // connected to. Without one, or with several, it stays separate.
   const splitByDevice = (group, places) => {
@@ -307,7 +308,11 @@ function assignIds(records, localDevices, devices, earlierIds) {
   const ambiguous = new Set([...claims].filter(([, claimants]) => claimants.size > 1).map(([id]) => id));
   for (const { input, device, file } of records) {
     const earlier = device ? null : earlierIds.get(file)?.get(input.id);
-    if (earlier && [...claims.get(input.id) ?? []].some((claimant) => haveDifferentHardware(claimant, earlier))) ambiguous.add(input.id);
+    if (!earlier) continue;
+    // A device that both files meant then can have another IP address now.
+    const isOther = (record) => record.device && earlier.device && record.input.id === input.id
+      && (haveDifferentHardware(record.device, earlier.device) || !earlier.files.has(record.file) && isOtherDevice(record.device, earlier.device, true));
+    if (earlier.isShared || records.some(isOther)) ambiguous.add(input.id);
   }
   for (const [device, items] of wantedIds) {
     device.id = items.map(({ input }) => input.id ?? null).find((id) => id !== null && !ambiguous.has(id)) ?? null;

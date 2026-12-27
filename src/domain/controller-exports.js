@@ -33,7 +33,8 @@ export function deviceIdInFile(device, filePath) {
 
 /** Returns a function that finds the evidence of the export file that a device or link was read from. */
 export function exportLookup(evidence) {
-  const records = new Map((evidence ?? []).filter((record) => record.type === "controller-export").map((record) => [record.id, record]));
+  // An import does not require an id.
+  const records = new Map((evidence ?? []).filter((record) => record.type === "controller-export" && typeof record.id === "string").map((record) => [record.id, record]));
   // The collector adds this evidence last. An export can name other evidence before it.
   return (item) => records.get(item.evidenceIds?.findLast((id) => records.has(id)));
 }
@@ -60,17 +61,23 @@ export function exportedIdsOf(snapshot) {
 /** Returns the newest evidence of each controller export, by file path. */
 export function lastExports(snapshots = []) {
   return new Map(snapshots.flatMap((snapshot) => snapshot?.evidence ?? [])
-    // An import does not require an id.
     .filter((record) => record.type === "controller-export" && typeof record.id === "string").map((record) => [record.source, record]));
 }
 
 /**
  * Returns the ids for which each controller export showed a device in the stored
- * scans, by file path, with the last device, or null if that is not certain.
+ * scans, by file path. Each has the last `device`, or null if that is not certain,
+ * the `files` that used the id then, and whether it meant several devices (`isShared`).
  */
 export function earlierIds(snapshots = []) {
-  const found = snapshots.filter(Boolean).flatMap(exportedIdsOf).filter(({ device }) => device !== undefined);
-  return new Map([...Map.groupBy(found, ({ file }) => file)].map(([file, items]) => [file, new Map(items.map(({ id, device }) => [id, device]))]));
+  const found = snapshots.filter(Boolean).flatMap((snapshot) => {
+    const items = exportedIdsOf(snapshot).filter(({ device }) => device !== undefined);
+    return [...Map.groupBy(items, ({ id }) => id).values()].flatMap((same) => {
+      const files = new Set(same.map(({ file }) => file)), isShared = new Set(same.map(({ device }) => device).filter(Boolean)).size > 1;
+      return same.map((item) => ({ ...item, files, isShared }));
+    });
+  });
+  return new Map([...Map.groupBy(found, ({ file }) => file)].map(([file, items]) => [file, new Map(items.map(({ id, device, files, isShared }) => [id, { device, files, isShared }]))]));
 }
 
 function linkIdFor(parts) {

@@ -580,6 +580,16 @@ test("[INV-04, EXT-06] an id that several files gave to different devices of a s
   }
 });
 
+test("[INV-04, EXT-06, EXT-14] a MAC address of the newest scan decides, whatever else matches", () => {
+  const evidence = [{ id: "evidence:a", type: "controller-export", source: FILE }], exportedIds = [{ file: FILE, ids: [{ id: "x", deviceId: "device:x" }] }], sw = device("switch", 10, 10);
+  const x = (last) => ({ ...device("x", last, 20), source: "controller-export", evidenceIds: ["evidence:a"] });
+  for (const order of [(items) => items, (items) => items.toReversed()]) {
+    const deep = snapshot("1", "deep", { evidence, exportedIds, devices: [sw, ...order([device("local", 21, 21), { ...x(null), sourceKinds: ["neighbor-cache"] }])], explicitLinks: [uplink("switch", "local", { id: "link:fdb", label: "fdb" })] });
+    const state = composeCurrentSnapshot([withUnresolved(deep), { ...withUnresolved(snapshot("2", "passive", { evidence, devices: [sw, x(21)] })), exportedIds }]);
+    assert.deepEqual(state.explicitLinks.map(({ target }) => target), ["device:x"]);
+  }
+});
+
 test("[INV-04] an EUI-64 address of an earlier scan keeps older devices with another one separate", () => {
   const hub = (id, last, name) => ({ ...device(id, null, 20), name, ...(last ? { eui64: `00124b00012345${last}` } : {}) });
   const state = composeCurrentSnapshot([snapshot("1", "deep", { devices: [hub("a", 67, "A")] }), snapshot("2", "standard", { devices: [hub("b", 68, "B")], scan: { method: "icmp-echo", cidr: "192.168.50.0/24", responsive: [] } }), withUnresolved(snapshot("3", "passive", { devices: [hub("c", null, null)] }))]);
@@ -771,6 +781,18 @@ test("[INV-04, EXT-06] a moved controller link keeps only its newest endpoints, 
     explicitLinks: [uplink("camera", "ap", { id: "link:uplink", label: "new" })],
   });
   assert.deepEqual(linkSummary([deep, passive]), [["new", "device:camera", "device:ap"]]);
+  // The same with links that an export shows. One that it does not contain any more is gone, unlike one from SNMP.
+  const evidence = [{ id: "evidence:a", type: "controller-export", source: FILE }], shown = { evidenceIds: ["evidence:a"] };
+  const withEvidence = (scan) => ({ ...scan, evidence, unresolvedLinks: [], exportedIds: [], explicitLinks: scan.explicitLinks.map((link) => ({ ...link, ...shown })) });
+  const before = withEvidence({ ...deep, explicitLinks: [...deep.explicitLinks, uplink("switch", "camera", { id: "link:removed", label: "removed" })] });
+  before.explicitLinks.push(uplink("switch", "ap", { id: "link:fdb", label: "fdb" }));
+  assert.deepEqual(linkSummary([before, withEvidence(passive)]), [["new", "device:camera", "device:ap"], ["fdb", "device:switch", "device:ap"]]);
+});
+
+test("[INV-04, EXT-14] export evidence without an id does not hide links from SNMP", () => {
+  const devices = [device("switch", 10, 10), device("ap", 11, 11)], evidence = [{ type: "controller-export", source: FILE }];
+  const deep = snapshot("1", "deep", { devices, evidence, explicitLinks: [uplink("switch", "ap", { id: "link:fdb", label: "fdb" })] });
+  assert.deepEqual(linkSummary([deep, withUnresolved(snapshot("2", "passive", { devices }))]), [["fdb", "device:switch", "device:ap"]]);
 });
 
 test("[INV-15] links of merged devices move to the merged device", () => {

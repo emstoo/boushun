@@ -108,7 +108,7 @@ test("[EXT-07] every kind of scan gets the controller exports of the stored snap
     assert.equal(response.status, 202);
     await scans.wait((await response.json()).job.id);
   }
-  assert.deepEqual(received, Array(3).fill([[["/exports/a.json", evidence]], [["/exports/a.json", new Map([["x", { id: "x", addresses: [] }]])]]]));
+  assert.deepEqual(received, Array(3).fill([[["/exports/a.json", evidence]], [["/exports/a.json", new Map([["x", { device: { id: "x", addresses: [] }, files: new Set(["/exports/a.json"]), isShared: false }]])]]]));
 });
 
 test("[API-11, EXT-10] malformed SNMP configuration never reaches public job errors", async (t) => {
