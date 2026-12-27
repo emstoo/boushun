@@ -1,7 +1,7 @@
 import path from "node:path";
 import { assertSafeScanCIDR, parseCIDR } from "../domain/ipv4.js";
 import { deviceIdInFile, exportLookup } from "../domain/controller-exports.js";
-import { deviceByAddress, ownDeviceId, sharesAddress, unusedDeviceId } from "../domain/device-match.js";
+import { deviceByAddress, haveDifferentHardware, ownDeviceId, sharesAddress, unusedDeviceId } from "../domain/device-match.js";
 import { haveDifferentMacs, haveSameMac, isUnknownMac, normalizeEui64, normalizeMac } from "../domain/mac.js";
 import { collectLinux } from "./linux.js";
 import { collectKubernetes } from "./kubernetes.js";
@@ -254,7 +254,7 @@ function groupByDevice(inputs, fileOf, localsOf) {
   const keyOf = (input) => normalizeMac(input.mac) ?? (hardwareOf(input) && (input.id ?? null) !== null ? JSON.stringify([input.id, hardwareOf(input)]) : input);
   const byMac = [...Map.groupBy(inputs, keyOf).values()];
   const placesOf = (records) => records.filter((input) => (input.id ?? null) !== null)
-    .flatMap((input) => [fileOf(input), hardwareOf(input), ...(input.addresses ?? [])].filter(Boolean).map((place) => ({ records, id: input.id, place })));
+    .flatMap((input) => [fileOf(input) && `file:${fileOf(input)}`, hardwareOf(input), ...(input.addresses ?? [])].filter(Boolean).map((place) => ({ records, id: input.id, place })));
   const canJoin = (group) => {
     const records = group.flat();
     const locals = [...new Set(records.flatMap(localsOf))];
@@ -317,8 +317,8 @@ function generatedId(input, file) {
 
 /** Returns the local devices that an exported one can be because they share an IP address. */
 function localsByAddress(localDevices, input, exportedDevices) {
-  const eui64Of = ({ mac, eui64 }) => eui64 ?? normalizeEui64(mac);
-  const isOther = (other) => haveDifferentMacs(other, input) || Boolean(eui64Of(other) && eui64Of(input)) && eui64Of(other) !== eui64Of(input);
+  const hardwareOf = ({ mac, eui64 }) => ({ mac, eui64: eui64 ?? normalizeEui64(mac) });
+  const isOther = (other) => haveDifferentHardware(hardwareOf(other), hardwareOf(input));
   return localDevices.filter((device) => sharesAddress(device, input)
     // Several exported MAC or EUI-64 addresses match only a local device without one. It cannot be all of them.
     && !exportedDevices.some((other) => sharesAddress(device, other) && isOther(other)));

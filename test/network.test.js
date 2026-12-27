@@ -996,6 +996,55 @@ test("[EXT-06, INV-04] an EUI-64 address leads to the device whose MAC address a
   assert.deepEqual(links, []);
 });
 
+test("[EXT-06, INV-04] an EUI-64 address that a scan showed with several MAC addresses leads to none of them", async () => {
+  const mac = "00:12:4b:00:01:23:45:67", sw = ["sw", 10, [10]], linked = { devices: [sw], links: [["sw", "x"]] };
+  const files = [["b", 20], ["c", 30]].map(([id, last]) => [id, { devices: [[id, last, [last]], [id, null, [last], { mac }]] }]);
+  const neighbors = [neighbor(20, 20), neighbor(30, 30)];
+  const state = async (entries) => (await currentState({ files: { a: { devices: [["x", null, null, { mac }]] } } }, { files: { a: linked, ...Object.fromEntries(entries) }, neighbors }, { files: { a: linked }, neighbors })).links;
+  assert.deepEqual(await state([files[1]]), [["a:sw-x", "10", "30"]]);
+  for (const order of [files, files.toReversed()]) assert.deepEqual(await state(order), []);
+});
+
+test("[EXT-06] a file name that looks like an IP address does not connect records", async () => {
+  const { last } = await currentState({ files: { "192.168.44.20": { devices: [["x", null, [30]]] }, b: { devices: [["x", null, [20]]] } } });
+  assert.deepEqual(last.devices.filter(({ id }) => id !== "device:self").map(({ addresses }) => addresses.length), [1, 1]);
+});
+
+test("[EXT-06, EXT-14, INV-04] devices of two scans with different EUI-64 addresses are not combined", async () => {
+  const [first, second] = ["67", "68"].map((last) => `00:12:4b:00:01:23:45:${last}`), ap = ["ap", 20, [20]];
+  const before = { profile: "deep", files: { a: { devices: [["hub", null, [2], { mac: first }], ap] } }, snmp: { target: 2, fdb: [20] } };
+  for (const id of ["hub", "other"]) {
+    const { current } = await currentState(before, { files: { a: { devices: [[id, null, [2], { mac: second }], ap] } } });
+    assert.deepEqual(current.devices.filter(({ eui64 }) => eui64).map(({ eui64 }) => eui64.slice(-2)), ["68", "67"]);
+    const source = current.explicitLinks.find(({ relation }) => relation === "forwarding-table")?.source;
+    assert.equal(current.devices.find((device) => device.id === source).eui64.slice(-2), "67");
+  }
+});
+
+test("[EXT-06, INV-04] an older record without a MAC address does not lead a link to a device with another one", async () => {
+  const sw = ["sw", 10, [10]], b = { devices: [["cam", null, [2]]] }, links = [["sw", "cam"]], neighbors = [neighbor(20, 2)];
+  const state = async (...files) => (await currentState({ profile: "deep", files: { b } }, { files: { a: { devices: [sw, ["cam", 30, [2]]] }, b } }, ...files.map((item) => ({ files: item, neighbors })))).links;
+  assert.deepEqual(await state({ a: { devices: [sw], links }, b }), []);
+  assert.deepEqual(await state({ a: { devices: [sw, ["cam"]], links }, b }), []);
+  assert.deepEqual(await state({ a: { devices: [sw], links }, b: { devices: [["cam", 20, [2]]] } }), []);
+});
+
+test("[EXT-06, INV-04] the id of a file means its device also if another file gave the device its id", async () => {
+  const before = [["wifi", { devices: [["ap-1", 20]] }], ["lan", { devices: [["port-8", 20], ["core", 10]] }]];
+  const now = { files: { wifi: { devices: [["ap-1", null, [2]]] }, lan: { devices: [["core", 10]], links: [["core", "port-8"]] } } };
+  for (const order of [before, before.toReversed()]) {
+    const { links, current } = await currentState({ profile: "standard", files: Object.fromEntries(order) }, now);
+    assert.deepEqual([links, current.devices.length], [[["lan:core-port-8", "10", ".2"]], 3]);
+  }
+});
+
+test("[EXT-06, INV-04] a local refresh does not combine devices that an export lists with one id", async () => {
+  const devices = [["1", null, [20], { mac: "00:12:4b:00:01:23:45:67" }], ["1", 21, [21]], ["1", 22, [22]]];
+  const devicesOf = async (...scans) => (await currentState(...scans)).current.devices.map(({ addresses }) => addresses.map((address) => address.slice(-2))).filter(([last]) => /2./.test(last)).sort();
+  assert.deepEqual(await devicesOf({ files: { a: { devices } } }), [["20"], ["21"], ["22"]]);
+  assert.deepEqual(await devicesOf({ files: { a: { devices } } }, { profile: "local", files: {} }), [["20"], ["21"], ["22"]]);
+});
+
 test("[EXT-06] an uncertain match does not give a local device an EUI-64 address", async () => {
   const several = [2, 3].map((address) => neighbor(20, address));
   const { devices } = await collectWithController(several, [record("x", null, [2], { mac: "00:12:4b:00:01:23:45:67" })], []);
