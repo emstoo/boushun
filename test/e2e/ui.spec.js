@@ -795,11 +795,13 @@ test("[UI-13, UI-19] interface policy persists and a server error restores the c
   await scan.check();
   await expect(page.locator("#open-scan-dialog")).toBeEnabled();
 
-  await page.route("**/api/settings/interfaces/eth0", (route) => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "synthetic policy failure" }) }), { times: 1 });
+  await page.route("**/api/settings/interfaces/eth0", (route) => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "synthetic policy failure" }) }));
   await scan.uncheck();
   await expect(page.locator("#toast")).toContainText("synthetic policy failure");
   await expect(scan).toBeChecked();
   await expect(scan).toBeEnabled();
+  // Removing a route while the page sends a request can make that request hang.
+  await page.unroute("**/api/settings/interfaces/eth0");
   await expect.poll(async () => {
     const payload = await (await page.request.get(`${demo.baseURL}/api/state`)).json();
     return payload.settings.interfaces.eth0;
@@ -834,11 +836,12 @@ test("[UI-15] database preview is non-mutating and a failed import remains retry
   await expect(page.locator("#database-import-preview")).toContainText("backup.json");
   await expect(page.locator("#database-import")).toBeEnabled();
   expect(await demo.store.read()).toEqual(before);
-  await page.route("**/api/database/import", (route) => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "synthetic import failure" }) }), { times: 1 });
+  await page.route("**/api/database/import", (route) => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "synthetic import failure" }) }));
   page.once("dialog", (dialog) => dialog.accept());
   await page.locator("#database-import").click();
   await expect(page.locator("#toast")).toContainText("synthetic import failure");
   await expect(page.locator("#database-import")).toBeEnabled();
+  await page.unroute("**/api/database/import");
   expect(await demo.store.read()).toEqual(before);
   page.once("dialog", (dialog) => dialog.accept());
   await page.locator("#database-import").click();
