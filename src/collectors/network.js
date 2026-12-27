@@ -151,24 +151,23 @@ function applyController(snapshot, controller) {
   // Some devices have only an address of another kind, such as EUI-64. Their id can also mean a local device.
   const hasOtherAddress = ({ id, mac }) => Boolean(mac && (id || normalizeEui64(mac))) && !isUnknownMac(mac) && !localDevices.some((device) => device.id === id);
   // The records of one device are matched together, so the order of the exports does not matter.
-  const localOf = (input) => byMac.get(normalizeMac(input.mac)) ?? firstByAddress(localDevices, input, controller.devices);
+  const localOf = (input) => byMac.get(normalizeMac(input.mac)) ?? matchByAddress(localDevices, input, controller.devices).device;
   const groups = groupByDevice(controller.devices, fileOf, localOf);
   // A record that names a local device shows its MAC address, which also identifies it for the other records.
   for (const input of controller.devices) {
     const { mac, addresses } = groups.get(input);
     const named = localDevices.find((device) => device.id === input.id);
-    if (!mac || byMac.has(mac) || !named || firstByAddress(localDevices, { ...input, mac, addresses }, controller.devices) !== named) continue;
+    if (!mac || byMac.has(mac) || !named || matchByAddress(localDevices, { ...input, mac, addresses }, controller.devices).device !== named) continue;
     named.mac = mac;
     byMac.set(mac, named);
   }
   const records = controller.devices.map((input) => {
     const group = groups.get(input);
-    const wanted = { ...input, mac: group.mac, addresses: group.addresses };
     const sameMac = byMac.get(group.mac);
-    const local = sameMac ?? firstByAddress(localDevices, wanted, controller.devices);
-    const existing = local ?? group.device;
-    // The first local device with one of the addresses can be another one.
-    const identified = !local || sameMac || local.id === input.id || deviceByAddress(localDevices, wanted) === local;
+    const match = sameMac ? { device: sameMac, identified: true }
+      : matchByAddress(localDevices, { ...input, mac: group.mac, addresses: group.addresses }, controller.devices);
+    const existing = match.device ?? group.device;
+    const identified = !match.device || match.identified;
     let device = existing;
     if (existing) {
       existing.name = input.name || existing.name;
@@ -224,8 +223,8 @@ function applyController(snapshot, controller) {
 /**
  * Returns the group of each exported record, with the MAC address and all IP
  * addresses of the device that its records describe. Records belong together if
- * they have one MAC address, or one id in the same file or with a shared IP
- * address. Ids do not join records if this would give a device several addresses
+ * they have one MAC address, or one id in the same file or with a shared IP or
+ * EUI-64 address. Ids do not join records if this would give a device several addresses
  * of its hardware or make it several local devices, because then they show
  * nothing about any of the records.
  */
@@ -238,12 +237,13 @@ function groupByDevice(inputs, fileOf, localOf) {
     }
     return [...new Set(groupOf.values())].flatMap((group) => canJoin(group) ? [group.flat()] : group);
   };
+  const hardwareOf = ({ mac }) => normalizeMac(mac) ?? (mac ? normalizeEui64(mac) : null);
   const byMac = [...Map.groupBy(inputs, (input) => normalizeMac(input.mac) ?? input).values()];
   const keysOf = (records) => records.filter((input) => (input.id ?? null) !== null)
-    .flatMap((input) => [fileOf(input), ...(input.addresses ?? [])].map((place) => JSON.stringify([input.id, place])));
+    .flatMap((input) => [fileOf(input), hardwareOf(input), ...(input.addresses ?? [])].filter(Boolean).map((place) => JSON.stringify([input.id, place])));
   const canJoin = (group) => {
     const locals = new Set(group.flat().map(localOf).filter(Boolean));
-    const hardware = new Set([...group.flat(), ...locals].map(({ mac }) => normalizeMac(mac) ?? (mac ? normalizeEui64(mac) : null)).filter(Boolean));
+    const hardware = new Set([...group.flat(), ...locals].map(hardwareOf).filter(Boolean));
     return locals.size <= 1 && hardware.size <= 1;
   };
   const groups = join(byMac, keysOf, canJoin);
@@ -264,17 +264,16 @@ function assignIds(records, localDevices, devices) {
   const claims = new Map();
   const claim = (id, device) => claims.set(id, new Set(claims.get(id)).add(device));
   for (const { input, device, file } of records.filter((record) => record.device)) {
-    if (device.id === null && !wantedIds.has(device)) wantedIds.set(device, { input, file });
+    if (device.id === null) wantedIds.set(device, [...(wantedIds.get(device) ?? []), { input, file }]);
     if ((input.id ?? null) !== null) claim(input.id, device);
     claim(generatedId(input, file), device);
   }
   for (const device of localDevices) claim(device.id, device);
   const ambiguous = new Set([...claims].filter(([, claimants]) => claimants.size > 1).map(([id]) => id));
-  for (const [device, { input, file }] of wantedIds) {
-    const id = input.id ?? generatedId(input, file);
-    if (!ambiguous.has(id)) device.id = id;
+  for (const [device, items] of wantedIds) {
+    device.id = items.map(({ input }) => input.id ?? null).find((id) => id !== null && !ambiguous.has(id)) ?? null;
   }
-  for (const [device, { input, file }] of wantedIds) device.id ??= unusedDeviceId(device, devices, ambiguous, generatedId({ ...input, mac: device.mac ?? input.mac, addresses: device.addresses }, file));
+  for (const [device, [{ input, file }]] of wantedIds) device.id ??= unusedDeviceId(device, devices, ambiguous, generatedId({ ...input, mac: device.mac ?? input.mac, addresses: device.addresses }, file));
 }
 
 /** Returns the id that a scan gives an exported device whose own id is missing or ambiguous. */
@@ -282,13 +281,21 @@ function generatedId(input, file) {
   return normalizeMac(input.mac) || input.addresses?.length ? ownDeviceId(input) : deviceIdInFile(input, file);
 }
 
-/** Returns the first local device that has one of the addresses, in the order of the export. */
-function firstByAddress(localDevices, input, exportedDevices) {
+/**
+ * Returns the local device that has one of the addresses, and whether the export
+ * identifies it. Otherwise it is the first one in the order of the export, and
+ * can be another device.
+ */
+function matchByAddress(localDevices, input, exportedDevices) {
   const matches = localDevices.filter((device) => sharesAddress(device, input)
     // Several exported MAC addresses match only a local device without one. It cannot be all of them.
     && !exportedDevices.some((other) => sharesAddress(device, other) && haveDifferentMacs(other, input)));
-  return matches.find((device) => device.id === input.id)
-    ?? input.addresses?.map((address) => matches.findLast((device) => device.addresses.includes(address))).find(Boolean);
+  const named = matches.find((device) => device.id === input.id);
+  // These have no MAC address if the export has one, which then shows that all of them are the same device.
+  const known = named ?? (normalizeMac(input.mac) ? matches[0] : null);
+  if (known) return { device: known, identified: true };
+  const device = input.addresses?.map((address) => matches.findLast((item) => item.addresses.includes(address))).find(Boolean);
+  return { device, identified: Boolean(device) && deviceByAddress(localDevices, input) === device };
 }
 
 /**
@@ -299,14 +306,15 @@ function firstByAddress(localDevices, input, exportedDevices) {
  * `unresolvedEnds` then names the ends that still have the id of the export.
  */
 function resolveLinks(links, exported, devices, fileOf) {
-  const deviceIds = new Set(devices.map((device) => device.id));
+  // The id that a scan generates from a MAC address means the device also if an export gives it another one.
+  const deviceIds = new Map([...devices.filter((device) => device.mac).map((device) => [ownDeviceId(device), device.id]), ...devices.map((device) => [device.id, device.id])]);
   const exportedById = Map.groupBy(exported, (item) => item.id);
   const resolve = (link, id) => {
     if ((id ?? null) === null) return null;
     const declared = exportedById.get(id) ?? [];
     const sameFile = declared.filter((item) => item.file === fileOf(link));
     const ids = new Set((sameFile.length ? sameFile : declared).map((item) => item.deviceId));
-    if (!sameFile.length && deviceIds.has(id)) ids.add(id);
+    if (!sameFile.length && deviceIds.has(id)) ids.add(deviceIds.get(id));
     return ids.size > 1 ? null : [...ids][0];
   };
   const resolved = [];
@@ -334,9 +342,9 @@ function resolveLinks(links, exported, devices, fileOf) {
 
 function applySnmp(snapshot, observations) {
   const isExported = (device) => device.source === "controller-export";
-  // Local devices keep an address that an exported device also has. An exported device with a MAC address may have moved,
-  // so one that is known only by the address comes before it. The order of the exports does not matter.
-  const rank = (device) => isExported(device) ? device.mac ? 0 : 1 : 2;
+  // Local devices keep an address that an exported device also has. Later scans recognize an exported device by its
+  // MAC address, so one with it comes before one without. The order of the exports does not matter.
+  const rank = (device) => isExported(device) ? device.mac ? 1 : 0 : 2;
   const devices = snapshot.devices.toSorted((left, right) => rank(left) - rank(right) || (rank(left) < 2 ? right.id.localeCompare(left.id) : 0));
   const devicesByAddress = new Map(devices.flatMap((device) => device.addresses.map((address) => [address, device])));
   const devicesByMac = new Map(snapshot.devices.filter((device) => device.mac).map((device) => [device.mac, device]));

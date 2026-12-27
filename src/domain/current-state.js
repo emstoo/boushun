@@ -264,7 +264,8 @@ function mergeDevices(snapshots, withExports, isUnconfirmed, exportedIdsIn) {
     const ids = new Map();
     const exportedIds = Map.groupBy(exportedIdsIn(snapshot), ({ device }) => device);
     currentIds.set(snapshot, ids);
-    const newer = [...devices];
+    // The state before this scan, so that the order of its devices does not matter.
+    const newer = devices.map((device) => ({ device, mac: device.mac, addresses: device.addresses }));
     const gone = [];
     for (const stored of snapshot.devices ?? []) {
       const candidate = { ...stored, retrievedAt: snapshot.observedAt };
@@ -306,7 +307,7 @@ function mergeDevice(devices, newer, candidate, origins, origin, isGone) {
   const isPossible = (device) => !haveDifferentMacs(origins.get(device), origin);
   // An id of an export file and an address mean the same device in all scans, also if the device got another id.
   const sharesExport = (device) => origins.get(device).exportKeys.some((key) => origin.exportKeys.includes(key));
-  const isSameExport = (device) => sharesExport(device) && sharesAddress(device, candidate) && isPossible(device);
+  const isSameExport = (item) => sharesExport(item.device) && sharesAddress(item, candidate) && isPossible(item.device);
   const isSameId = (device) => {
     const { mac, exportKeys } = origins.get(device);
     return device.id === candidate.id && !isOtherDevice({ ...device, mac }, candidate, Boolean(exportKeys.length && origin.exportKeys.length) && !sharesExport(device));
@@ -315,11 +316,11 @@ function mergeDevice(devices, newer, candidate, origins, origin, isGone) {
   const self = devices.find((device) => device.id === "device:self");
   if (candidate.id === "device:self") return { device: self, certain: Boolean(self) };
   const sameMac = origin.mac ? devices.filter((device) => origins.get(device).ownMac === origin.mac) : [];
-  const identified = sameMac.find((device) => device.id === candidate.id) ?? sameMac[0] ?? devices.find(isSameExport) ?? devices.find(isSameId);
+  const identified = sameMac.find((device) => device.id === candidate.id) ?? sameMac[0] ?? newer.find(isSameExport)?.device ?? devices.find(isSameId);
   if (!identified && isGone) return {};
   const current = identified
     ?? (origin.mac ? devices.find((device) => origins.get(device).mac === origin.mac) : null)
-    ?? newer.find((device) => sharesAddress(device, candidate) && isPossible(device));
+    ?? newer.find((item) => sharesAddress(item, candidate) && isPossible(item.device))?.device;
   const certain = Boolean(identified);
   if (current && current === self) return { device: self, certain };
   if (!current) {

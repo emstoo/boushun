@@ -546,6 +546,14 @@ test("[INV-04, EXT-06] devices of two exports with the same id stay separate bet
   assert.deepEqual(summary(device("1", null, 50), from("a", device("1", null, 40))), [["device:1", 2]]);
 });
 
+test("[INV-04] the order of the devices in an earlier scan does not change which of them are combined", () => {
+  const earlier = [device("x", 20, 20), device("y", null, 20)];
+  for (const devices of [earlier, earlier.toReversed()]) {
+    const current = composeCurrentSnapshot([snapshot("1", "deep", { devices }), snapshot("2", "passive", { devices: [device("x", 20)] })]);
+    assert.deepEqual(current.devices.map((item) => item.id), ["device:x", "device:y"]);
+  }
+});
+
 test("[INV-04] a device keeps the role and sources that only an earlier scan found", () => {
   const current = (earlier, later) => {
     const { devices } = composeCurrentSnapshot([snapshot("1", "deep", { devices: [{ ...device("x", 20, 20), source: "neighbor-cache", ...earlier }] }), snapshot("2", "passive", { devices: [{ ...device("x", 20, 20), ...later }] })]);
